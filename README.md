@@ -4,7 +4,7 @@
 
 ### The Ultimate Vibe Controller: See all your Claude Code sessions on a physical deck. Never touch your keyboard or alt-tab again.
 
-<img src="docs/deck.jpg" width="430" alt="The deck running: a finished session in green, ALL CLEAR on the alerts key, reasoning on high, and the model showing opus 5">
+<img src="docs/deck.webp" width="430" alt="The deck running: a finished session in green, ALL CLEAR on the alerts key, reasoning on high, and the model showing opus 5">
 
 </div>
 
