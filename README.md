@@ -2,7 +2,7 @@
 
 # Ultimate Vibe Controller
 
-### Your Claude Code sessions, on a physical deck. Glance down, see what needs you.
+### The Ultimate Vibe Controller: See all your Claude Code sessions on a physical deck. Never touch your keyboard or alt-tab again.
 
 <img src="docs/deck.webp" width="420" alt="The deck running: a session waiting on input, the effort knob on xhigh, and the model showing opus 5">
 
@@ -35,7 +35,7 @@ nine controls.
 | **Model** | Cycle opus → sonnet → haiku → fable | Back to opus |
 | **Plan** | Types `/plan` | Types `/code-review` |
 | **Page** | Slots 1-6 / 7-12 | Cycle this PC → auto → remote PCs |
-| **Voice** (round) | Start/stop dictation | Stop, then send |
+| **Voice** (round) | Press to start talking, press again to send | Send, with extra time to finish |
 | **Stop** (round) | `Esc`, halt the agent | |
 | **Knob** | Turn: reasoning low → max | Press: apply now |
 
@@ -90,8 +90,18 @@ Starts now and at every login, no console window. Remove with `.\install.ps1 -Un
 
 ## Dictating prompts
 
-Hold **Voice**, talk, release. Your words land in Claude's composer through its own dictation,
-so you can say anything, slash commands included. Hold again to send.
+Press **Voice**, talk, press it again. That's it — the second press stops dictation and hits
+Enter for you. The strip screen above it turns red and says LISTENING while recording, so
+you can see the state rather than guess.
+
+For a long prompt, **hold** the button to finish instead of tapping it. That waits an extra
+second and a half before pressing Enter, so a transcript that is still catching up has time
+to land.
+
+Your words go into Claude's composer through Claude's own dictation, so you can say
+anything, slash commands included.
+
+Still sending too early? Raise `voiceSendMs` (tap) or `voiceHoldSendMs` (hold) in the config.
 
 ## Tuning
 
@@ -106,7 +116,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json`. All optional.
   "windowHours": 12,
   "projectCount": 5,
   "effortApplyMs": 2000,
-  "voiceSendMs": 1000
+  "voiceSendMs": 1000,
+  "voiceHoldSendMs": 2500
 }
 ```
 

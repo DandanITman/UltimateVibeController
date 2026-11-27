@@ -147,6 +147,7 @@ let effortTimer = null;
 // the key showed "sonnet" while the session was actually on Opus.
 let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
+let listening = false;  // is dictation running? Claude will not tell us, so we track it
 
 const sessionModel = () => (active().focused && active().focused.model) || '';
 
@@ -212,6 +213,7 @@ function flashOverlay(svg, kind) {
 
 function stripFaceFor(action) {
   if (action === 'effort') return R.stripFace('effort', { level: effortPick || currentEffort(), pending: !!effortPick });
+  if (action === 'voice') return R.stripFace('voice', { listening, tick });
   return R.stripFace(action);
 }
 
@@ -322,10 +324,27 @@ function onPress(k, heldMs) {
     case 'approve': keys('^{ENTER}'); showOk(i); break;
     case 'reject': keys(long ? '^a{BACKSPACE}' : '{ESC}'); showOk(i); break;
     case 'stop': keys('{ESC}'); showOk(i); break;
+    // Press once to start talking. Press again to send, or hold to send with extra time
+    // for a long prompt's text to finish landing. The deck tracks whether dictation is
+    // running, because Claude does not tell us.
     case 'voice': {
-      keys('^d');
-      if (long) setTimeout(() => keys('{ENTER}'), Number(loadConfig().voiceSendMs ?? 1000));
+      if (!listening) {
+        keys('^d');                       // Ctrl+D starts dictation
+        listening = true;
+        log('voice listening');
+      } else {
+        keys('^d');                       // stop dictating
+        listening = false;
+        const cfg = loadConfig();
+        // Holding buys more time before Enter, for when the transcript is still catching up.
+        const wait = long
+          ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
+          : Number(cfg.voiceSendMs ?? 1000);
+        setTimeout(() => keys('{ENTER}'), wait);
+        log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+      }
       showOk(i);
+      draw();
       break;
     }
     case 'ship': type('push'); showOk(i); break;

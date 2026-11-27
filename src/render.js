@@ -266,10 +266,17 @@ function stripFace(action, data = {}) {
     }
     return frame(inner);
   }
-  const tint = { voice: '#38bdf8', stop: '#ef4444' }[action] || '#c7c9d1';
-  const label = { voice: 'VOICE', stop: 'STOP' }[action] || '';
-  let inner = icon(action, 36, 18, 72, tint, 2.1);
-  if (label) inner += `<text x="72" y="128" text-anchor="middle" font-size="20" font-weight="700" fill="${tint}" letter-spacing="2">${label}</text>`;
+  // Voice goes red and says LISTENING while dictation is running, so the state is visible
+  // rather than something you have to remember.
+  const live = action === 'voice' && data.listening;
+  const tint = live ? '#ef4444' : ({ voice: '#38bdf8', stop: '#ef4444' }[action] || '#c7c9d1');
+  const label = live ? 'LISTENING' : ({ voice: 'VOICE', stop: 'STOP' }[action] || '');
+  let inner = '';
+  if (live) inner += `<rect width="144" height="144" fill="${tint}" opacity="${data.tick % 2 ? 0.22 : 0.1}"/>`;
+  inner += icon(action, 36, 18, 72, tint, 2.1);
+  if (label) {
+    inner += `<text x="72" y="128" text-anchor="middle" font-size="${label.length > 6 ? 17 : 20}" font-weight="700" fill="${tint}" letter-spacing="${label.length > 6 ? 1 : 2}">${label}</text>`;
+  }
   return frame(inner);
 }
 
