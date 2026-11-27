@@ -1,0 +1,20 @@
+{
+  "name": "vibe-controller",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Claude Deck for the VSD N1 stream controller, over raw USB HID. No vendor software.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node src/main.js",
+    "probe": "node tools/probe.js",
+    "faces": "node tools/faces.js"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "jpeg-js": "0.4.4",
+    "node-hid": "3.1.2"
+  },
+  "allowScripts": {
+    "node-hid@3.1.2": true
+  }
+}

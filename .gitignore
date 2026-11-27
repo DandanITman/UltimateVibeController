@@ -1,0 +1,26 @@
+node_modules/
+
+# Generated at install time, and it hardcodes absolute paths from this machine.
+start-hidden.vbs
+
+# Rendered from your live Claude sessions: the key images contain real session titles
+# and project names. The --demo build is safe, but these two filenames are reused for
+# both, so neither is safe to publish.
+deck-preview.html
+deck-preview-demo.html
+
+# Your own pad's settings, carried over from the vendor app. Contains the device serial
+# number and absolute paths under your Windows user folder.
+reference/old-config/
+
+# The vendor's own device library, copied out of VSD Craft for reverse engineering.
+# It is proprietary software belonging to Shenzhen An Rui Xin Technology Co., Ltd.
+# Useful to keep locally, NOT ours to redistribute.
+reference/vsd-protocol/
+
+# Written by tools/learn.js. Harmless, but specific to one physical pad.
+reference/input-map.json
+
+# Runtime state lives in %LOCALAPPDATA%\ClaudeDeck, not here, but just in case.
+*.log
+deck.pid
