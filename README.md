@@ -13,8 +13,20 @@
 You run a lot of Claude sessions. One is building, one is waiting on your approval, one died
 twenty minutes ago and you haven't noticed.
 
-This puts all of them on a macro pad. **Yellow means a session is waiting for you.** Tap it and
-you're there. No window switching, no alt-tab archaeology.
+This puts all of them on a macro pad. One key per session, colour-coded, so you know the state
+of every one at a glance:
+
+| | |
+|---|---|
+| 🔵 Blue, moving dots | Working |
+| 🟡 **Yellow** | **Needs you.** Permission card, question, or a plan to approve |
+| 🟢 Green | Done |
+| ⚪ Grey | Done, and you've looked at it |
+| 🔴 Red | Error |
+| ⬛ Dashed | Empty slot |
+
+See a yellow key, tap it, and you're in that session. No window switching, no alt-tab
+archaeology.
 
 It drives the pad over raw USB HID, so the vendor's software is not installed and not running.
 
@@ -38,17 +50,6 @@ nine controls.
 | **Voice** (round) | Press to start talking, press again to send | Send, with extra time to finish |
 | **Stop** (round) | `Esc`, halt the agent | |
 | **Knob** | Turn: reasoning low → max | Press: apply now |
-
-### Slot colours
-
-| | |
-|---|---|
-| 🔵 Blue, moving dots | Working |
-| 🟡 **Yellow** | **Needs you.** Permission card, question, or a plan to approve |
-| 🟢 Green | Done |
-| ⚪ Grey | Done, and you've looked at it |
-| 🔴 Red | Error |
-| ⬛ Dashed | Empty slot |
 
 ## Setup
 
