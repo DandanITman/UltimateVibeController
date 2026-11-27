@@ -25,7 +25,7 @@ of every one at a glance:
 | 🔴 Red | Error |
 | ⬛ Dashed | Empty slot |
 
-See a yellow key, tap it, and you're in that session. No window switching, no alt-tab
+Look at a key, tap it, and you're in that session. Easy peasy. No window switching, no alt-tab
 archaeology.
 
 It drives the pad over raw USB HID, so the vendor's software is not installed and not running.
