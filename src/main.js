@@ -159,6 +159,7 @@ let effortTimer = null;
 // the key showed "sonnet" while the session was actually on Opus.
 let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
+let lastNeedsKey = null; // the session Needs you opened last, so a second press moves on
 let listening = false;  // is dictation running? Claude will not tell us, so we track it
 
 const sessionModel = () => (active().focused && active().focused.model) || '';
@@ -379,8 +380,14 @@ function onPress(k, heldMs) {
       break;
     }
     case 'next': {
+      // Each press goes to the next waiting session after the one this key opened last,
+      // longest-waiting first, wrapping round.
       const list = st.needsMe();
-      if (list.length) jump(list[0], i); else showOk(i);
+      if (!list.length) { showOk(i); break; }
+      const at = list.findIndex(s => s.key === lastNeedsKey);
+      const s = list[(at + 1) % list.length];
+      lastNeedsKey = s.key;
+      jump(s, i);
       break;
     }
     case 'page':

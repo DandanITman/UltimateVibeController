@@ -42,7 +42,7 @@ nine controls.
 | **Approve** | `Ctrl+Enter`, approve the open card | |
 | **Reject** | `Esc`, deny it | Clear the message box |
 | **Ship** | Types `push` | |
-| **Needs you** | Jump to whoever has waited longest | |
+| **Needs you** | Jump to whoever has waited longest; press again for the next | |
 | **Project** | Next of your 5 recent projects | Back to all projects |
 | **Model** | Cycle opus → sonnet → haiku → fable | Back to opus |
 | **Plan** | Types `/plan` | Types `/code-review` |
