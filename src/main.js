@@ -348,12 +348,19 @@ function onPress(k, heldMs) {
         keys(shortcut('dictate'));        // stop dictating
         listening = false;
         const cfg = loadConfig();
-        // Holding buys more time before Enter, for when the transcript is still catching up.
-        const wait = long
-          ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
-          : Number(cfg.voiceSendMs ?? 1000);
-        setTimeout(() => keys('{ENTER}'), wait);
-        log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+        // Tap sends; hold sends with extra time. "voiceTapSends": false makes a tap only stop
+        // dictation, leaving the text in the message box to review (hold still sends).
+        const send = long || cfg.voiceTapSends !== false;
+        if (send) {
+          // Wait for the transcript to finish landing before Enter.
+          const wait = long
+            ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
+            : Number(cfg.voiceSendMs ?? 1000);
+          setTimeout(() => keys('{ENTER}'), wait);
+          log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+        } else {
+          log('voice stopped, not sent');
+        }
       }
       showOk(i);
       draw();

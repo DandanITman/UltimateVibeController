@@ -179,7 +179,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
   "projectCount": 5,
   "effortApplyMs": 2000,
   "voiceSendMs": 1000,
-  "voiceHoldSendMs": 2500
+  "voiceHoldSendMs": 2500,
+  "voiceTapSends": true
 }
 ```
 
@@ -187,6 +188,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
   If your art looks cropped or small, try the other.
 - **`slotScheme`** — `identity` means slot 1 is top-left. If your images land on the wrong
   rows, use `flip-rows`.
+- **`voiceTapSends`** — `false` makes a tap on Voice only stop dictation, so you can review
+  the text first. Holding still sends.
 - **`windowHours`** — how far back a session counts as current.
 
 To rearrange the keys, edit the `GRID` array at the top of
