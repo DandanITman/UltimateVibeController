@@ -190,6 +190,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
   rows, use `flip-rows`.
 - **`voiceTapSends`** — `false` makes a tap on Voice only stop dictation, so you can review
   the text first. Holding still sends.
+- **`keyTheme`** — `"dark"` draws the action, Page and Project keys on black. The Project
+  key turns purple whenever a project filter is on.
 - **`windowHours`** — how far back a session counts as current.
 
 To rearrange the keys, edit the `GRID` array at the top of

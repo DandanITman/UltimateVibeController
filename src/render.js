@@ -81,7 +81,7 @@ function icon(name, x, y, size, color, strokeW = 1.9) {
 
 // Light keycap face for command keys, like the white Codex Micro keys.
 // Action keys whose icon carries meaning get their own colour: yellow bolt, green tick, red cross.
-// config.json "keyTheme": "dark" draws the action keys on black, with light icons and labels.
+// config.json "keyTheme": "dark" draws the action, Page and Project keys on black, with light icons and labels.
 const DARK = (() => {
   try { return JSON.parse(require('fs').readFileSync(require('path').join(require('./platform').DECK_DIR, 'config.json'), 'utf8')).keyTheme === 'dark'; } catch { return false; }
 })();
@@ -190,10 +190,11 @@ function effortFace(level, pending, tick) {
 // source: { label: 'THIS PC' | host, remote: bool, forced: bool, online: bool }
 function pageFace(page, pages, overflow, source) {
   const remote = source && source.remote;
-  const bg = remote ? '#dfe9ff' : '#e9eaee';
-  let inner = icon(remote ? 'remote' : 'page', 50, 10, 44, '#1c1d21', 1.8);
-  inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="#1c1d21">${page === 0 ? '1–6' : '7–12'}</text>`;
-  inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
+  const bg = remote ? '#dfe9ff' : DARK ? '#0d0e10' : '#e9eaee';
+  const [fg, sub] = DARK && !remote ? ['#e6e7eb', '#a3a6ad'] : ['#1c1d21', '#5d6068'];
+  let inner = icon(remote ? 'remote' : 'page', 50, 10, 44, fg, 1.8);
+  inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="${fg}">${page === 0 ? '1–6' : '7–12'}</text>`;
+  inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="${sub}">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
   if (source) {
     const tag = String(source.label || '').toUpperCase().slice(0, 12);
     const color = source.online === false ? COLORS.error : remote ? '#2563eb' : '#5d6068';
@@ -206,11 +207,13 @@ function pageFace(page, pages, overflow, source) {
 // Project filter key. name '' = all projects.
 function projectFace(name, index, total, needsHere, needsElsewhere) {
   const all = !name;
-  let inner = icon('folder', 46, 10, 52, '#1c1d21', 1.8);
+  // The purple filter colour stays light with dark text in either theme, so it stands out.
+  const [fg, sub] = DARK && all ? ['#e6e7eb', '#a3a6ad'] : ['#1c1d21', '#5d6068'];
+  let inner = icon('folder', 46, 10, 52, fg, 1.8);
   const label = all ? 'ALL' : name;
   const size = label.length > 11 ? 16 : label.length > 8 ? 19 : 23;
-  inner += `<text x="72" y="90" text-anchor="middle" font-size="${size}" font-weight="700" fill="#1c1d21">${esc(label.slice(0, 15))}</text>`;
-  inner += `<text x="72" y="114" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068" letter-spacing="1">${all ? 'PROJECTS' : `PROJECT ${index + 1}/${total}`}</text>`;
+  inner += `<text x="72" y="90" text-anchor="middle" font-size="${size}" font-weight="700" fill="${fg}">${esc(label.slice(0, 15))}</text>`;
+  inner += `<text x="72" y="114" text-anchor="middle" font-size="14" font-weight="600" fill="${sub}" letter-spacing="1">${all ? 'PROJECTS' : `PROJECT ${index + 1}/${total}`}</text>`;
   if (needsHere) {
     inner += `<circle cx="118" cy="26" r="17" fill="${COLORS.input}"/><text x="118" y="33" text-anchor="middle" font-size="19" font-weight="700" fill="#111">${needsHere}</text>`;
   }
@@ -219,7 +222,7 @@ function projectFace(name, index, total, needsHere, needsElsewhere) {
       `<text x="72" y="135" text-anchor="middle" font-size="12" font-weight="700" fill="#111">+${needsElsewhere} ELSEWHERE</text>`;
   }
   // A filter hides other projects' slots, so make it obvious: purple while one is on.
-  return frame(inner, all ? '#e9eaee' : '#c9b8ff');
+  return frame(inner, all ? (DARK ? '#0d0e10' : '#e9eaee') : '#c9b8ff');
 }
 
 // Model key. `pending` is a pick made on the deck that the session has not been told about yet.
