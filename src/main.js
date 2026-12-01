@@ -334,8 +334,13 @@ function onPress(k, heldMs) {
       break;
     }
     case 'approve': keys(shortcut('approve')); showOk(i); break;
-    case 'reject': keys(shortcut(long ? 'clear' : 'reject')); showOk(i); break;
-    case 'stop': keys(shortcut('stop')); showOk(i); break;
+    case 'reject':
+    case 'stop':
+      // While dictating, both cancel dictation instead (Esc cancels it in Claude).
+      if (listening) { keys('{ESC}'); listening = false; log('voice cancelled'); showOk(i); draw(); break; }
+      keys(shortcut(k.action === 'stop' ? 'stop' : long ? 'clear' : 'reject'));
+      showOk(i);
+      break;
     // Press once to start talking. Press again to send, or hold to send with extra time
     // for a long prompt's text to finish landing. The deck tracks whether dictation is
     // running, because Claude does not tell us.
