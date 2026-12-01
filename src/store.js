@@ -351,7 +351,8 @@ class Store {
     if (!s) return;
     this.hidden[key] = s.lastActivity;
     const i = this.slots.indexOf(key);
-    if (i !== -1) this.slots[i] = null;
+    // Close the gap: later sessions shift up one slot, so the board has no hole in the middle.
+    if (i !== -1) { this.slots.splice(i, 1); this.slots.push(null); }
     this.save();
   }
 
