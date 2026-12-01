@@ -209,7 +209,8 @@ function projectFace(name, index, total, needsHere, needsElsewhere) {
     inner += `<rect x="12" y="122" width="120" height="17" rx="8.5" fill="${COLORS.input}" opacity="0.9"/>` +
       `<text x="72" y="135" text-anchor="middle" font-size="12" font-weight="700" fill="#111">+${needsElsewhere} ELSEWHERE</text>`;
   }
-  return frame(inner, all ? '#e9eaee' : '#eef7ea');
+  // A filter hides other projects' slots, so make it obvious: purple while one is on.
+  return frame(inner, all ? '#e9eaee' : '#c9b8ff');
 }
 
 // Model key. `pending` is a pick made on the deck that the session has not been told about yet.
