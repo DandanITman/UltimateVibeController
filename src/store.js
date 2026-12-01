@@ -306,11 +306,12 @@ class Store {
     const sessions = new Map([...all].filter(([, s]) => !this.project || sameProject(s.root, this.project)));
     this.sessions = sessions;
 
-    // Sticky slots: a session keeps its key until it leaves; new ones take the first free slot.
-    let changed = false;
-    for (let i = 0; i < this.slots.length; i++) {
-      if (this.slots[i] && !sessions.has(this.slots[i])) { this.slots[i] = null; changed = true; }
-    }
+    // Sticky slots: a session keeps its place until it leaves, then the ones after it shift up
+    // to close the gap. New sessions take the first free slot.
+    const kept = this.slots.filter(k => k && sessions.has(k));
+    const packed = [...kept, ...new Array(this.slots.length - kept.length).fill(null)];
+    let changed = packed.some((k, i) => k !== this.slots[i]);
+    this.slots = packed;
     const placed = new Set(this.slots.filter(Boolean));
     const waiting = [...sessions.values()].filter(s => !placed.has(s.key)).sort((a, b) => b.lastActivity - a.lastActivity);
     for (const s of waiting) {
