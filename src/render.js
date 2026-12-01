@@ -81,16 +81,22 @@ function icon(name, x, y, size, color, strokeW = 1.9) {
 
 // Light keycap face for command keys, like the white Codex Micro keys.
 // Action keys whose icon carries meaning get their own colour: yellow bolt, green tick, red cross.
-const ICON_COLORS = { new: '#a16207', approve: '#16a34a', reject: '#dc2626' };
+// config.json "keyTheme": "dark" draws the action keys on black, with light icons and labels.
+const DARK = (() => {
+  try { return JSON.parse(require('fs').readFileSync(require('path').join(require('./platform').DECK_DIR, 'config.json'), 'utf8')).keyTheme === 'dark'; } catch { return false; }
+})();
+const ICON_COLORS = DARK
+  ? { new: '#fbbf24', approve: '#22c55e', reject: '#ef4444' }
+  : { new: '#a16207', approve: '#16a34a', reject: '#dc2626' };
 
 function commandFace(name, label, opts = {}) {
   const { accent = null, badge = null, dim = false } = opts;
-  const bg = dim ? '#9a9ca3' : '#e9eaee';
-  let inner = `<defs><radialGradient id="g" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="${bg}"/></radialGradient></defs>` +
+  const bg = DARK ? (dim ? '#26272b' : '#0d0e10') : (dim ? '#9a9ca3' : '#e9eaee');
+  let inner = `<defs><radialGradient id="g" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="${DARK ? '#2a2c31' : '#ffffff'}"/><stop offset="1" stop-color="${bg}"/></radialGradient></defs>` +
     `<rect width="${U}" height="${U}" fill="url(#g)"/>`;
   if (accent) inner += `<rect x="4" y="4" width="${U - 8}" height="${U - 8}" rx="18" fill="none" stroke="${accent}" stroke-width="8"/>`;
-  inner += icon(name, 38, 26, 68, ICON_COLORS[name] || '#1c1d21', ICON_COLORS[name] ? 2.2 : 1.7);
-  if (label) inner += `<text x="72" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="#5d6068" letter-spacing="1.5">${esc(label.toUpperCase())}</text>`;
+  inner += icon(name, 38, 26, 68, ICON_COLORS[name] || (DARK ? '#e6e7eb' : '#1c1d21'), ICON_COLORS[name] ? 2.2 : 1.7);
+  if (label) inner += `<text x="72" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="${DARK ? '#a3a6ad' : '#5d6068'}" letter-spacing="1.5">${esc(label.toUpperCase())}</text>`;
   if (badge !== null) {
     inner += `<circle cx="116" cy="28" r="20" fill="${accent || COLORS.input}"/>` +
       `<text x="116" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#111">${esc(badge)}</text>`;
