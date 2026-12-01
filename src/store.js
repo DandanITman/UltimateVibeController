@@ -291,7 +291,7 @@ class Store {
       const res = resolve(null, h, this.cfg, now);
       const root = projectRoot(h.cwd);
       all.set(key, {
-        key, hostId: h.hostSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
+        key, hostId: h.hostSessionId || '', cliSessionId: h.cliSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
         project: base(root), root, effort: '', lastActivity: h.at, lastFocusedAt: 0, ...res,
       });
     }

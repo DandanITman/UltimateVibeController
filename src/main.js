@@ -287,6 +287,11 @@ const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }
 
 // ---------- actions ----------
 function jump(s, i) {
+  // A terminal (CLI) session the app has not seen yet: the resume link imports it into the app.
+  if (s && !s.hostId && s.cliSessionId) {
+    openUrl(`claude://resume?session=${encodeURIComponent(s.cliSessionId)}`);
+    return showOk(i);
+  }
   if (!s || !s.hostId) { if (s) log(`no desktop id for ${s.key}`); return showAlert(i); }
   openUrl(`claude://code/continue?session=${encodeURIComponent(s.hostId)}`);
   showOk(i);
