@@ -7,7 +7,7 @@
 //   keymap.js    which physical key does what
 //   store.js     builds the session list from the Claude hook state + desktop records
 //   render.js    draws each key face and rasterises it
-//   sendkeys.ps1 focuses Claude and sends keystrokes
+//   sendkeys.ps1 focuses Claude and sends keystrokes (sendkeys-mac.js on macOS)
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -51,12 +51,14 @@ function claimLock() {
 }
 if (!claimLock()) process.exit(0);
 
-// ---------- key sender (one long-lived PowerShell) ----------
+// ---------- key sender (one long-lived helper: PowerShell on Windows, Node + osascript on macOS) ----------
 let helper = null;
 let fgInfo = { proc: '', title: '' };
 function sender() {
   if (helper && !helper.killed && helper.exitCode === null) return helper;
-  helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sendkeys.ps1')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  helper = process.platform === 'darwin'
+    ? spawn(process.execPath, [path.join(__dirname, 'sendkeys-mac.js')], { stdio: ['pipe', 'pipe', 'pipe'] })
+    : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sendkeys.ps1')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = '';
   helper.stdout.on('data', d => {
     buf += String(d);
@@ -126,6 +128,16 @@ function exec(cmd) {
   if (name === 'local') return sendLocal(cmd);
   request(remotes[name], 'POST', '/cmd', cmd).catch(e => log(`remote ${name} cmd failed: ${e.message}`));
 }
+// Claude's shortcuts, as SendKeys strings (^ Ctrl, + Shift, % Alt/Option, # Cmd on macOS).
+// The Mac app does not answer to the Windows ones. config.json "shortcuts" overrides either set.
+const SHORTCUTS = process.platform === 'darwin'
+  // From the Mac app's own code (Claude.app 7.37): Cmd+Enter allows once, Cmd+. denies, Cmd+D
+  // toggles dictation. Claude swallows the first Cmd+Enter when you have not typed in it since
+  // the card appeared, so approve presses twice, 450 ms apart. Cmd+Enter does nothing while
+  // the message box holds a draft.
+  ? { approve: '#{ENTER}{WAIT 450}#{ENTER}', reject: '#.', stop: '{ESC}', clear: '#a{BACKSPACE}', dictate: '#d' }
+  : { approve: '^{ENTER}', reject: '{ESC}', stop: '{ESC}', clear: '^a{BACKSPACE}', dictate: '^d' };
+const shortcut = name => ({ ...SHORTCUTS, ...(loadConfig().shortcuts || {}) })[name];
 const openUrl = url => exec({ op: 'open', url });
 const keys = k => exec({ op: 'keys', keys: k });
 const type = (text, enter = true) => exec({ op: 'type', text, enter });
@@ -147,6 +159,7 @@ let effortTimer = null;
 // the key showed "sonnet" while the session was actually on Opus.
 let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
+let lastNeedsKey = null; // the session Needs you opened last, so a second press moves on
 let listening = false;  // is dictation running? Claude will not tell us, so we track it
 
 const sessionModel = () => (active().focused && active().focused.model) || '';
@@ -274,6 +287,11 @@ const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }
 
 // ---------- actions ----------
 function jump(s, i) {
+  // A terminal (CLI) session the app has not seen yet: the resume link imports it into the app.
+  if (s && !s.hostId && s.cliSessionId) {
+    openUrl(`claude://resume?session=${encodeURIComponent(s.cliSessionId)}`);
+    return showOk(i);
+  }
   if (!s || !s.hostId) { if (s) log(`no desktop id for ${s.key}`); return showAlert(i); }
   openUrl(`claude://code/continue?session=${encodeURIComponent(s.hostId)}`);
   showOk(i);
@@ -321,27 +339,39 @@ function onPress(k, heldMs) {
       showOk(i);
       break;
     }
-    case 'approve': keys('^{ENTER}'); showOk(i); break;
-    case 'reject': keys(long ? '^a{BACKSPACE}' : '{ESC}'); showOk(i); break;
-    case 'stop': keys('{ESC}'); showOk(i); break;
+    case 'approve': keys(shortcut('approve')); showOk(i); break;
+    case 'reject':
+    case 'stop':
+      // While dictating, both cancel dictation instead (Esc cancels it in Claude).
+      if (listening) { keys('{ESC}'); listening = false; log('voice cancelled'); showOk(i); draw(); break; }
+      keys(shortcut(k.action === 'stop' ? 'stop' : long ? 'clear' : 'reject'));
+      showOk(i);
+      break;
     // Press once to start talking. Press again to send, or hold to send with extra time
     // for a long prompt's text to finish landing. The deck tracks whether dictation is
     // running, because Claude does not tell us.
     case 'voice': {
       if (!listening) {
-        keys('^d');                       // Ctrl+D starts dictation
+        keys(shortcut('dictate'));        // starts dictation
         listening = true;
         log('voice listening');
       } else {
-        keys('^d');                       // stop dictating
+        keys(shortcut('dictate'));        // stop dictating
         listening = false;
         const cfg = loadConfig();
-        // Holding buys more time before Enter, for when the transcript is still catching up.
-        const wait = long
-          ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
-          : Number(cfg.voiceSendMs ?? 1000);
-        setTimeout(() => keys('{ENTER}'), wait);
-        log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+        // Tap sends; hold sends with extra time. "voiceTapSends": false makes a tap only stop
+        // dictation, leaving the text in the message box to review (hold still sends).
+        const send = long || cfg.voiceTapSends !== false;
+        if (send) {
+          // Wait for the transcript to finish landing before Enter.
+          const wait = long
+            ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
+            : Number(cfg.voiceSendMs ?? 1000);
+          setTimeout(() => keys('{ENTER}'), wait);
+          log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+        } else {
+          log('voice stopped, not sent');
+        }
       }
       showOk(i);
       draw();
@@ -355,8 +385,14 @@ function onPress(k, heldMs) {
       break;
     }
     case 'next': {
+      // Each press goes to the next waiting session after the one this key opened last,
+      // longest-waiting first, wrapping round.
       const list = st.needsMe();
-      if (list.length) jump(list[0], i); else showOk(i);
+      if (!list.length) { showOk(i); break; }
+      const at = list.findIndex(s => s.key === lastNeedsKey);
+      const s = list[(at + 1) % list.length];
+      lastNeedsKey = s.key;
+      jump(s, i);
       break;
     }
     case 'page':

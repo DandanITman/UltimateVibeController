@@ -1,6 +1,4 @@
 // Draws key faces as SVG, then rasterises them to the raw PNG/JPEG bytes the pad wants.
-const path = require('path');
-const fs = require('fs');
 
 let Resvg = null;
 try { ({ Resvg } = require('@resvg/resvg-js')); } catch { Resvg = null; }
@@ -12,8 +10,7 @@ try { jpeg = require('jpeg-js'); } catch { jpeg = null; }
 // the SVG viewBox stays at U and resvg scales it on the way out.
 const U = 144;
 let S = 144;
-const FONT_DIR = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
-const FONT_FILES = ['segoeui.ttf', 'seguisb.ttf', 'segoeuib.ttf'].map(f => path.join(FONT_DIR, f)).filter(f => fs.existsSync(f));
+const { FONT_FILES, FONT_FAMILY } = require('./platform');
 
 const COLORS = {
   idle: '#c7c9d1',
@@ -29,7 +26,7 @@ const LABELS = { idle: 'idle', working: 'working', done: 'done', input: 'needs y
 
 // 24x24 stroke icons in the Codex Micro line style.
 const ICONS = {
-  new: '<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" stroke-linejoin="round"/>',
+  new: '<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" stroke-linejoin="round" fill="#f5b014"/>',
   approve: '<circle cx="12" cy="12" r="9"/><path d="M8 12.4l2.8 2.8L16.2 9.8"/>',
   reject: '<circle cx="12" cy="12" r="9"/><path d="M9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6"/>',
   ship: '<path d="M2.5 12H10l7.5-7.5"/><path d="M12.5 4.5h5v5"/><path d="M10 12l7.5 7.5"/><path d="M17.5 14.5v5h-5"/>',
@@ -73,7 +70,7 @@ function wrap(text, maxChars, maxLines) {
 }
 
 function frame(inner, bg = '#0d0e10') {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="0 0 ${U} ${U}" font-family="Segoe UI">` +
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="0 0 ${U} ${U}" font-family="${FONT_FAMILY}">` +
     `<rect width="${U}" height="${U}" fill="${bg}"/>${inner}</svg>`;
 }
 
@@ -83,14 +80,23 @@ function icon(name, x, y, size, color, strokeW = 1.9) {
 }
 
 // Light keycap face for command keys, like the white Codex Micro keys.
+// Action keys whose icon carries meaning get their own colour: yellow bolt, green tick, red cross.
+// config.json "keyTheme": "dark" draws the action, Page and Project keys on black, with light icons and labels.
+const DARK = (() => {
+  try { return JSON.parse(require('fs').readFileSync(require('path').join(require('./platform').DECK_DIR, 'config.json'), 'utf8')).keyTheme === 'dark'; } catch { return false; }
+})();
+const ICON_COLORS = DARK
+  ? { new: '#fbbf24', approve: '#22c55e', reject: '#ef4444' }
+  : { new: '#a16207', approve: '#16a34a', reject: '#dc2626' };
+
 function commandFace(name, label, opts = {}) {
   const { accent = null, badge = null, dim = false } = opts;
-  const bg = dim ? '#9a9ca3' : '#e9eaee';
-  let inner = `<defs><radialGradient id="g" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="${bg}"/></radialGradient></defs>` +
+  const bg = DARK ? (dim ? '#26272b' : '#0d0e10') : (dim ? '#9a9ca3' : '#e9eaee');
+  let inner = `<defs><radialGradient id="g" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="${DARK ? '#2a2c31' : '#ffffff'}"/><stop offset="1" stop-color="${bg}"/></radialGradient></defs>` +
     `<rect width="${U}" height="${U}" fill="url(#g)"/>`;
   if (accent) inner += `<rect x="4" y="4" width="${U - 8}" height="${U - 8}" rx="18" fill="none" stroke="${accent}" stroke-width="8"/>`;
-  inner += icon(name, 38, 26, 68, '#1c1d21', 1.7);
-  if (label) inner += `<text x="72" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="#5d6068" letter-spacing="1.5">${esc(label.toUpperCase())}</text>`;
+  inner += icon(name, 38, 26, 68, ICON_COLORS[name] || (DARK ? '#e6e7eb' : '#1c1d21'), ICON_COLORS[name] ? 2.2 : 1.7);
+  if (label) inner += `<text x="72" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="${DARK ? '#a3a6ad' : '#5d6068'}" letter-spacing="1.5">${esc(label.toUpperCase())}</text>`;
   if (badge !== null) {
     inner += `<circle cx="116" cy="28" r="20" fill="${accent || COLORS.input}"/>` +
       `<text x="116" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#111">${esc(badge)}</text>`;
@@ -184,10 +190,11 @@ function effortFace(level, pending, tick) {
 // source: { label: 'THIS PC' | host, remote: bool, forced: bool, online: bool }
 function pageFace(page, pages, overflow, source) {
   const remote = source && source.remote;
-  const bg = remote ? '#dfe9ff' : '#e9eaee';
-  let inner = icon(remote ? 'remote' : 'page', 50, 10, 44, '#1c1d21', 1.8);
-  inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="#1c1d21">${page === 0 ? '1–6' : '7–12'}</text>`;
-  inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
+  const bg = remote ? '#dfe9ff' : DARK ? '#0d0e10' : '#e9eaee';
+  const [fg, sub] = DARK && !remote ? ['#e6e7eb', '#a3a6ad'] : ['#1c1d21', '#5d6068'];
+  let inner = icon(remote ? 'remote' : 'page', 50, 10, 44, fg, 1.8);
+  inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="${fg}">${page === 0 ? '1–6' : '7–12'}</text>`;
+  inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="${sub}">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
   if (source) {
     const tag = String(source.label || '').toUpperCase().slice(0, 12);
     const color = source.online === false ? COLORS.error : remote ? '#2563eb' : '#5d6068';
@@ -200,11 +207,13 @@ function pageFace(page, pages, overflow, source) {
 // Project filter key. name '' = all projects.
 function projectFace(name, index, total, needsHere, needsElsewhere) {
   const all = !name;
-  let inner = icon('folder', 46, 10, 52, '#1c1d21', 1.8);
+  // The purple filter colour stays light with dark text in either theme, so it stands out.
+  const [fg, sub] = DARK && all ? ['#e6e7eb', '#a3a6ad'] : ['#1c1d21', '#5d6068'];
+  let inner = icon('folder', 46, 10, 52, fg, 1.8);
   const label = all ? 'ALL' : name;
   const size = label.length > 11 ? 16 : label.length > 8 ? 19 : 23;
-  inner += `<text x="72" y="90" text-anchor="middle" font-size="${size}" font-weight="700" fill="#1c1d21">${esc(label.slice(0, 15))}</text>`;
-  inner += `<text x="72" y="114" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068" letter-spacing="1">${all ? 'PROJECTS' : `PROJECT ${index + 1}/${total}`}</text>`;
+  inner += `<text x="72" y="90" text-anchor="middle" font-size="${size}" font-weight="700" fill="${fg}">${esc(label.slice(0, 15))}</text>`;
+  inner += `<text x="72" y="114" text-anchor="middle" font-size="14" font-weight="600" fill="${sub}" letter-spacing="1">${all ? 'PROJECTS' : `PROJECT ${index + 1}/${total}`}</text>`;
   if (needsHere) {
     inner += `<circle cx="118" cy="26" r="17" fill="${COLORS.input}"/><text x="118" y="33" text-anchor="middle" font-size="19" font-weight="700" fill="#111">${needsHere}</text>`;
   }
@@ -212,7 +221,8 @@ function projectFace(name, index, total, needsHere, needsElsewhere) {
     inner += `<rect x="12" y="122" width="120" height="17" rx="8.5" fill="${COLORS.input}" opacity="0.9"/>` +
       `<text x="72" y="135" text-anchor="middle" font-size="12" font-weight="700" fill="#111">+${needsElsewhere} ELSEWHERE</text>`;
   }
-  return frame(inner, all ? '#e9eaee' : '#eef7ea');
+  // A filter hides other projects' slots, so make it obvious: purple while one is on.
+  return frame(inner, all ? (DARK ? '#0d0e10' : '#e9eaee') : '#c9b8ff');
 }
 
 // Model key. `pending` is a pick made on the deck that the session has not been told about yet.
@@ -310,7 +320,7 @@ function render(svg) {
   if (!Resvg) throw new Error('@resvg/resvg-js is not installed, so key faces cannot be drawn');
   return new Resvg(svg, {
     fitTo: { mode: 'width', value: S },
-    font: { fontFiles: FONT_FILES, loadSystemFonts: FONT_FILES.length === 0, defaultFontFamily: 'Segoe UI' },
+    font: { fontFiles: FONT_FILES, loadSystemFonts: FONT_FILES.length === 0, defaultFontFamily: FONT_FAMILY },
   }).render();
 }
 

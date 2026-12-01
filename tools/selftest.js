@@ -82,14 +82,6 @@ function numberFace(n, row, col) {
   log(fw ? `firmware string: "${fw}"` : 'firmware string: not readable (fine, not all builds expose it)');
   console.log('');
 
-  log('brightness ramp, watch the screens...');
-  for (const pct of [100, 20, 100, 60]) {
-    deck.setBrightness(pct);
-    log(`  LIG ${pct}`);
-    await sleep(500);
-  }
-  console.log('');
-
   if (!safe) {
     R.setKeySize(keyPx);
     log(`drawing a numbered grid at ${keyPx}px per key...`);
@@ -105,6 +97,15 @@ function numberFace(n, row, col) {
     log('grid sent');
     console.log('');
   }
+
+  // Ramp AFTER drawing: init clears every key, and dimming black keys shows nothing.
+  log('brightness ramp, watch the screens...');
+  for (const pct of [100, 5, 100, 5, 60]) {
+    deck.setBrightness(pct);
+    log(`  LIG ${pct}`);
+    await sleep(900);
+  }
+  console.log('');
 
   log('listening for 12 s. PRESS SOME KEYS and turn the knob.');
   await sleep(12000);
