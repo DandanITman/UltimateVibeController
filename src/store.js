@@ -6,14 +6,13 @@
 const fs = require('fs');
 const path = require('path');
 
-const APPDATA = process.env.APPDATA || '';
-const LOCAL = process.env.LOCALAPPDATA || '';
-const DECK_DIR = path.join(LOCAL, 'ClaudeDeck');
+const { LOCAL, ROAMING: APPDATA, DECK_DIR, CLAUDE_HOME, IS_MAC } = require('./platform');
 const STATE_DIR = path.join(DECK_DIR, 'state');
 
 // The Store (MSIX) build of Claude redirects its AppData writes, and those of the hooks it runs,
 // into %LOCALAPPDATA%\Packages\<Claude package>\LocalCache. Look in both places.
 function claudePackages() {
+  if (IS_MAC) return [];
   try {
     return fs.readdirSync(path.join(LOCAL, 'Packages')).filter(d => /claude/i.test(d)).map(d => path.join(LOCAL, 'Packages', d, 'LocalCache'));
   } catch { return []; }
@@ -25,7 +24,7 @@ function stateDirs() {
   return [STATE_DIR, ...claudePackages().map(p => path.join(p, 'Local', 'ClaudeDeck', 'state'))];
 }
 const CONFIG_FILE = path.join(DECK_DIR, 'config.json');
-const PROJECTS_DIR = path.join(process.env.USERPROFILE || '', '.claude', 'projects');
+const PROJECTS_DIR = path.join(CLAUDE_HOME, 'projects');
 const DAY = 86400 * 1000;
 
 const DEFAULT_CONFIG = {
@@ -130,17 +129,17 @@ function hookStates() {
 // Where this PC keeps things, for troubleshooting a remote PC without file access. Paths and counts only.
 function diagnose() {
   const count = dir => { try { return fs.readdirSync(dir).length; } catch { return -1; } };
-  const settings = path.join(process.env.USERPROFILE || '', '.claude', 'settings.json');
+  const settings = path.join(CLAUDE_HOME, 'settings.json');
   let hooked = false;
   try { hooked = fs.readFileSync(settings, 'utf8').includes('claude-deck-hook'); } catch {}
   return {
-    host: process.env.COMPUTERNAME || '', node: process.version, appdata: APPDATA, localappdata: LOCAL,
+    host: process.env.COMPUTERNAME || require('node:os').hostname(), node: process.version, appdata: APPDATA, localappdata: LOCAL,
     claudePackages: claudePackages(),
     desktopRoots: desktopRoots().map(d => ({ dir: d, entries: count(d) })),
     stateDirs: stateDirs().map(d => ({ dir: d, entries: count(d) })),
     projectsDir: { dir: PROJECTS_DIR, entries: count(PROJECTS_DIR) },
     settingsHasDeckHooks: hooked,
-    hookFileExists: fs.existsSync(path.join(process.env.USERPROFILE || '', '.claude', 'hooks', 'claude-deck-hook.mjs')),
+    hookFileExists: fs.existsSync(path.join(CLAUDE_HOME, 'hooks', 'claude-deck-hook.mjs')),
   };
 }
 
