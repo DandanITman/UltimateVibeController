@@ -143,9 +143,11 @@ The Mac app does not answer to the Windows shortcuts. The deck sends these inste
 | Voice | `Cmd+D` | |
 | Reject (hold) | `Cmd+A`, `Backspace` | |
 
-`node tools/try-key.js '#.'` sends one shortcut to Claude after a 3 s countdown, to test it.
-The argument is a SendKeys string: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
-`{WAIT 450}` for a pause.
+To change any of them, on either OS, put a `"shortcuts"` object in `config.json`, for example
+`{ "shortcuts": { "reject": "#." } }`. The names are `approve`, `reject`, `stop`, `clear` and
+`dictate`. The values are SendKeys strings: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
+`{WAIT 450}` for a pause. `node tools/try-key.js '#.'` sends one shortcut to Claude after a
+3 s countdown, to test it.
 
 ## Dictating prompts
 

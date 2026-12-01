@@ -129,7 +129,7 @@ function exec(cmd) {
   request(remotes[name], 'POST', '/cmd', cmd).catch(e => log(`remote ${name} cmd failed: ${e.message}`));
 }
 // Claude's shortcuts, as SendKeys strings (^ Ctrl, + Shift, % Alt/Option, # Cmd on macOS).
-// The Mac app does not answer to the Windows ones.
+// The Mac app does not answer to the Windows ones. config.json "shortcuts" overrides either set.
 const SHORTCUTS = process.platform === 'darwin'
   // From the Mac app's own code (Claude.app 7.37): Cmd+Enter allows once, Cmd+. denies, Cmd+D
   // toggles dictation. Claude swallows the first Cmd+Enter when you have not typed in it since
@@ -137,7 +137,7 @@ const SHORTCUTS = process.platform === 'darwin'
   // the message box holds a draft.
   ? { approve: '#{ENTER}{WAIT 450}#{ENTER}', reject: '#.', stop: '{ESC}', clear: '#a{BACKSPACE}', dictate: '#d' }
   : { approve: '^{ENTER}', reject: '{ESC}', stop: '{ESC}', clear: '^a{BACKSPACE}', dictate: '^d' };
-const shortcut = name => SHORTCUTS[name];
+const shortcut = name => ({ ...SHORTCUTS, ...(loadConfig().shortcuts || {}) })[name];
 const openUrl = url => exec({ op: 'open', url });
 const keys = k => exec({ op: 'keys', keys: k });
 const type = (text, enter = true) => exec({ op: 'type', text, enter });
