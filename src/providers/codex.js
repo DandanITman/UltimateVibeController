@@ -1,14 +1,16 @@
 // OpenAI Codex Desktop provider: SQLite thread records, hook states, deep links, models, keystrokes.
 const fs = require('fs');
+const os = require('node:os');
 const path = require('path');
+const { HOME, LOCAL, IS_MAC } = require('../platform');
 const {
-  LOCAL, STATE_DIR, DAY, loadConfig, readJson, cleanPath, projectRoot,
+  STATE_DIR, DAY, loadConfig, readJson, cleanPath, projectRoot,
 } = require('../store');
 
 let DatabaseSync = null;
 try { ({ DatabaseSync } = require('node:sqlite')); } catch { DatabaseSync = null; }
 
-const CODEX_DIR = path.join(process.env.USERPROFILE || '', '.codex');
+const CODEX_DIR = path.join(HOME, '.codex');
 const MODELS_CACHE = path.join(CODEX_DIR, 'models_cache.json');
 const GLOBAL_STATE_DB = path.join(CODEX_DIR, '.codex-global-state.sqlite');
 const HOOKS_FILE = path.join(CODEX_DIR, 'hooks.json');
@@ -37,6 +39,7 @@ function findStateDb() {
 
 // MSIX Store builds may redirect %LOCALAPPDATA% writes from hooks into Packages\OpenAI.Codex_*\LocalCache.
 function codexPackages() {
+  if (IS_MAC) return [];
   try {
     return fs.readdirSync(path.join(LOCAL, 'Packages'))
       .filter(d => /^OpenAI\.Codex_/i.test(d))
@@ -337,7 +340,7 @@ function snapshot(cfg = loadConfig()) {
   }
   return {
     now,
-    host: process.env.COMPUTERNAME || '',
+    host: process.env.COMPUTERNAME || os.hostname(),
     provider: 'codex',
     desktopOnly: true,
     records,
@@ -351,7 +354,7 @@ function diagnose() {
   try { hooked = fs.readFileSync(HOOKS_FILE, 'utf8').includes('codex-deck-hook'); } catch {}
   const dbPath = findStateDb();
   return {
-    host: process.env.COMPUTERNAME || '',
+    host: process.env.COMPUTERNAME || os.hostname(),
     node: process.version,
     sqliteAvailable: !!DatabaseSync,
     codexDir: CODEX_DIR,

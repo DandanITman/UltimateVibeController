@@ -2,9 +2,14 @@
 // and pipes event JSON on stdin. Writes one small state file per thread for Vibe Controller.
 // Must never fail or slow Codex down, so every error is swallowed.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const STATE_DIR = path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'ClaudeDeck', 'state');
+// Same folder as src/platform.js DECK_DIR. This file is copied to ~/.codex/hooks, so it cannot import it.
+const LOCAL = process.platform === 'darwin'
+  ? path.join(os.homedir(), 'Library', 'Application Support')
+  : process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local');
+const STATE_DIR = path.join(LOCAL, 'ClaudeDeck', 'state');
 
 // Tools that pause and wait for the user's answer in the desktop UI.
 const WAITING_TOOLS = new Set(['request_user_input', 'AskUserQuestion', 'ExitPlanMode']);

@@ -1,7 +1,9 @@
 // Google Antigravity desktop app provider: SQLite summaries, annotations, transcripts, hooks, keystrokes.
 const fs = require('fs');
+const os = require('node:os');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const { HOME } = require('../platform');
 const {
   STATE_DIR, DAY, loadConfig, readJson, cleanPath, projectRoot,
 } = require('../store');
@@ -9,11 +11,11 @@ const {
 let DatabaseSync = null;
 try { ({ DatabaseSync } = require('node:sqlite')); } catch { DatabaseSync = null; }
 
-const AGY_DIR = path.join(process.env.USERPROFILE || '', '.gemini', 'antigravity');
+const AGY_DIR = path.join(HOME, '.gemini', 'antigravity');
 const SUMMARIES_DB = path.join(AGY_DIR, 'conversation_summaries.db');
 const ANNOTATIONS_DIR = path.join(AGY_DIR, 'annotations');
 const BRAIN_DIR = path.join(AGY_DIR, 'brain');
-const CONFIG_HOOKS = path.join(process.env.USERPROFILE || '', '.gemini', 'config', 'hooks.json');
+const CONFIG_HOOKS = path.join(HOME, '.gemini', 'config', 'hooks.json');
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const MODEL_PALETTE = ['#4285f4', '#a78bfa', '#34d399', '#38bdf8', '#f59e0b'];
@@ -252,7 +254,7 @@ function snapshot(cfg = loadConfig()) {
 
   return {
     now,
-    host: process.env.COMPUTERNAME || '',
+    host: process.env.COMPUTERNAME || os.hostname(),
     provider: 'antigravity',
     desktopOnly: true,
     records,
@@ -265,14 +267,14 @@ function diagnose() {
   let hooked = false;
   try { hooked = fs.readFileSync(CONFIG_HOOKS, 'utf8').includes('antigravity-deck-hook'); } catch {}
   return {
-    host: process.env.COMPUTERNAME || '',
+    host: process.env.COMPUTERNAME || os.hostname(),
     node: process.version,
     sqliteAvailable: !!DatabaseSync,
     antigravityDir: AGY_DIR,
     summariesDb: { path: SUMMARIES_DB, exists: fs.existsSync(SUMMARIES_DB) },
     annotationsDir: { dir: ANNOTATIONS_DIR, entries: count(ANNOTATIONS_DIR) },
     hooksJson: { path: CONFIG_HOOKS, hasDeckHook: hooked },
-    hookFileExists: fs.existsSync(path.join(process.env.USERPROFILE || '', '.gemini', 'config', 'hooks', 'antigravity-deck-hook.mjs')),
+    hookFileExists: fs.existsSync(path.join(HOME, '.gemini', 'config', 'hooks', 'antigravity-deck-hook.mjs')),
   };
 }
 

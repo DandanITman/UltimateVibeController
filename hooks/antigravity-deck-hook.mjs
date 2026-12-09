@@ -3,9 +3,14 @@
 // file per conversation for Vibe Controller and prints valid protojson on stdout.
 // Must never fail or block Antigravity, so every error is swallowed.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const STATE_DIR = path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'ClaudeDeck', 'state');
+// Same folder as src/platform.js DECK_DIR. This file is copied to ~/.gemini/config/hooks, so it cannot import it.
+const LOCAL = process.platform === 'darwin'
+  ? path.join(os.homedir(), 'Library', 'Application Support')
+  : process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local');
+const STATE_DIR = path.join(LOCAL, 'ClaudeDeck', 'state');
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
