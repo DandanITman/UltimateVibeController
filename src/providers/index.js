@@ -1,10 +1,12 @@
-// Provider registry: Claude Code and OpenAI Codex Desktop.
+// Provider registry: Claude Code, OpenAI Codex Desktop, and Google Antigravity App.
 const claude = require('./claude');
 const codex = require('./codex');
+const antigravity = require('./antigravity');
 
 const providers = new Map([
   ['claude', claude],
   ['codex', codex],
+  ['antigravity', antigravity],
 ]);
 
 function register(p) {
