@@ -1,5 +1,6 @@
-# Claude Deck key helper. Reads one JSON command per line on stdin.
-# Ops: open (url), focus, keys (SendKeys string), type (text + optional Enter), fg (report the foreground window).
+# Vibe Controller key helper. Reads one JSON command per line on stdin.
+# Ops: open (url, target), focus (target), keys (keys, target), type (text, enter, target),
+#      seq (steps[], target), fg (report the foreground window proc, title, and exe path).
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
@@ -28,8 +29,27 @@ function Get-ClaudeWindow {
   return [IntPtr]::Zero
 }
 
-function Focus-Claude {
-  $h = Get-ClaudeWindow
+function Get-CodexWindow {
+  # Codex Desktop's MSIX executable is named ChatGPT.exe inside WindowsApps\OpenAI.Codex_*.
+  # Filtering by package path keeps it distinct from the regular ChatGPT desktop app.
+  $procs = Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue | Where-Object {
+    $_.MainWindowHandle -ne 0 -and ($_.Path -like '*OpenAI.Codex*' -or $_.ProcessName -eq 'Codex')
+  }
+  $main = $procs | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -notmatch '^(Mini|Notch|Dictation|Overlay)$' } | Select-Object -First 1
+  if (-not $main) { $main = $procs | Select-Object -First 1 }
+  if ($main) { return $main.MainWindowHandle }
+  return [IntPtr]::Zero
+}
+
+function Get-AntigravityWindow {
+  $procs = Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+  $main = $procs | Where-Object { $_.MainWindowTitle } | Select-Object -First 1
+  if (-not $main) { $main = $procs | Select-Object -First 1 }
+  if ($main) { return $main.MainWindowHandle }
+  return [IntPtr]::Zero
+}
+
+function Focus-Window([IntPtr]$h) {
   if ($h -eq [IntPtr]::Zero) { return $false }
   if ([DeckWin]::IsIconic($h)) { [DeckWin]::ShowWindow($h, 9) | Out-Null }
   if ([DeckWin]::GetForegroundWindow() -eq $h) { return $true }
@@ -50,6 +70,36 @@ function Focus-Claude {
   return ([DeckWin]::GetForegroundWindow() -eq $h)
 }
 
+function Focus-Target([string]$target) {
+  if ($target -eq 'antigravity') {
+    $h = Get-AntigravityWindow
+    if ($h -eq [IntPtr]::Zero) {
+      $running = Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($running) {
+        try { Start-Process 'antigravity://'; Start-Sleep -Milliseconds 350 } catch {}
+        $h = Get-AntigravityWindow
+      }
+    }
+    return (Focus-Window $h)
+  }
+  if ($target -eq 'codex') {
+    $h = Get-CodexWindow
+    if ($h -eq [IntPtr]::Zero) {
+      # Codex can hide in the system tray with no visible MainWindowHandle.
+      # codex://launch shows the primary window without navigating away from the open thread.
+      $running = Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -like '*OpenAI.Codex*' -or $_.ProcessName -eq 'Codex'
+      } | Select-Object -First 1
+      if ($running) {
+        try { Start-Process 'codex://launch'; Start-Sleep -Milliseconds 350 } catch {}
+        $h = Get-CodexWindow
+      }
+    }
+    return (Focus-Window $h)
+  }
+  return (Focus-Window (Get-ClaudeWindow))
+}
+
 function Escape-SendKeys([string]$s) {
   return ($s -replace '([+^%~(){}\[\]])', '{$1}')
 }
@@ -60,9 +110,18 @@ while ($true) {
   if (-not $line.Trim()) { continue }
   try {
     $cmd = $line | ConvertFrom-Json
+    $target = if ($cmd.target) { [string]$cmd.target } else { 'claude' }
     switch ($cmd.op) {
-      'open' { Start-Process $cmd.url; Start-Sleep -Milliseconds 400; Focus-Claude | Out-Null; [Console]::Out.WriteLine('ok open') }
-      'focus' { $r = Focus-Claude; [Console]::Out.WriteLine("ok focus $r") }
+      'open' {
+        Start-Process $cmd.url
+        Start-Sleep -Milliseconds 400
+        Focus-Target $target | Out-Null
+        [Console]::Out.WriteLine("ok open $target")
+      }
+      'focus' {
+        $r = Focus-Target $target
+        [Console]::Out.WriteLine("ok focus $target $r")
+      }
       'fg' {
         $h = [DeckWin]::GetForegroundWindow()
         $pid2 = [uint32]0
@@ -70,21 +129,42 @@ while ($true) {
         $sb = New-Object System.Text.StringBuilder 512
         [DeckWin]::GetWindowText($h, $sb, 512) | Out-Null
         $name = ''
-        try { $name = (Get-Process -Id $pid2 -ErrorAction Stop).ProcessName } catch {}
-        [Console]::Out.WriteLine('fg ' + (@{ proc = $name; title = $sb.ToString() } | ConvertTo-Json -Compress))
+        $exe = ''
+        try {
+          $p = Get-Process -Id $pid2 -ErrorAction Stop
+          $name = $p.ProcessName
+          try { if ($p.Path) { $exe = $p.Path } } catch {}
+        } catch {}
+        [Console]::Out.WriteLine('fg ' + (@{ proc = $name; title = $sb.ToString(); path = $exe } | ConvertTo-Json -Compress))
       }
       'keys' {
-        $r = Focus-Claude
+        $r = Focus-Target $target
         if ($r) { [System.Windows.Forms.SendKeys]::SendWait($cmd.keys) }
-        [Console]::Out.WriteLine("ok keys $r")
+        [Console]::Out.WriteLine("ok keys $target $r")
       }
       'type' {
-        $r = Focus-Claude
+        $r = Focus-Target $target
         if ($r) {
           [System.Windows.Forms.SendKeys]::SendWait((Escape-SendKeys $cmd.text))
           if ($cmd.enter) { Start-Sleep -Milliseconds 120; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
         }
-        [Console]::Out.WriteLine("ok type $r")
+        [Console]::Out.WriteLine("ok type $target $r")
+      }
+      'seq' {
+        $r = Focus-Target $target
+        if ($r -and $cmd.steps) {
+          foreach ($step in $cmd.steps) {
+            if ($null -ne $step.wait) {
+              Start-Sleep -Milliseconds ([int]$step.wait)
+            } elseif ($null -ne $step.keys) {
+              [System.Windows.Forms.SendKeys]::SendWait([string]$step.keys)
+            } elseif ($null -ne $step.type) {
+              [System.Windows.Forms.SendKeys]::SendWait((Escape-SendKeys ([string]$step.type)))
+              if ($step.enter) { Start-Sleep -Milliseconds 120; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
+            }
+          }
+        }
+        [Console]::Out.WriteLine("ok seq $target $r")
       }
       default { [Console]::Out.WriteLine("unknown $($cmd.op)") }
     }

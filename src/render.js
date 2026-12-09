@@ -161,14 +161,21 @@ function slotFace(slot, tick) {
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-function effortFace(level, pending, tick) {
-  const idx = Math.max(0, EFFORTS.indexOf(level));
-  const c = pending ? COLORS.input : '#a78bfa';
+function effortFace(level, pending, tick, efforts = EFFORTS, accent = '#a78bfa') {
+  const list = Array.isArray(efforts) && efforts.length ? efforts : EFFORTS;
+  const idx = Math.max(0, list.indexOf(level));
+  const c = pending ? COLORS.input : accent;
   let inner = `<text x="72" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="#8a8e99" letter-spacing="2">REASONING</text>`;
-  inner += `<text x="72" y="76" text-anchor="middle" font-size="${level === 'medium' ? 30 : 34}" font-weight="700" fill="#fff">${esc(level || '?')}</text>`;
-  for (let i = 0; i < 5; i++) {
-    const h = 10 + i * 6;
-    inner += `<rect x="${24 + i * 20}" y="${112 - h}" width="14" height="${h}" rx="3" fill="${i <= idx ? c : '#2c2e35'}"/>`;
+  inner += `<text x="72" y="76" text-anchor="middle" font-size="${String(level || '').length > 5 ? 30 : 34}" font-weight="700" fill="#fff">${esc(level || '?')}</text>`;
+  const n = list.length;
+  const w = n > 5 ? 12 : 14;
+  const gap = 6;
+  const step = w + gap;
+  const start = Math.round((U - (n * step - gap)) / 2);
+  const grow = n > 5 ? 5 : 6;
+  for (let i = 0; i < n; i++) {
+    const h = 10 + i * grow;
+    inner += `<rect x="${start + i * step}" y="${112 - h}" width="${w}" height="${h}" rx="3" fill="${i <= idx ? c : '#2c2e35'}"/>`;
   }
   if (pending) {
     inner += `<text x="72" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="${c}" opacity="${tick % 2 ? 1 : 0.45}">PRESS KNOB</text>`;
@@ -178,18 +185,32 @@ function effortFace(level, pending, tick) {
   return frame(inner);
 }
 
-// source: { label: 'THIS PC' | host, remote: bool, forced: bool, online: bool }
+// source: { label: 'THIS PC' | host, remote: bool, forced: bool, online: bool,
+//           providerLabel?: 'CLAUDE' | 'CODEX', providerAccent?: '#...', providerForced?: bool }
 function pageFace(page, pages, overflow, source) {
   const remote = source && source.remote;
   const bg = remote ? '#dfe9ff' : '#e9eaee';
-  let inner = icon(remote ? 'remote' : 'page', 50, 10, 44, '#1c1d21', 1.8);
-  inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="#1c1d21">${page === 0 ? '1–6' : '7–12'}</text>`;
-  inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
+  const hasProv = !!(source && source.providerLabel);
+  let inner = '';
+  if (hasProv) {
+    const ptag = String(source.providerLabel).toUpperCase().slice(0, 11);
+    const pcol = source.providerAccent || '#5d6068';
+    const psize = ptag.length > 8 ? 11 : 13;
+    inner += `<rect x="12" y="6" width="120" height="22" rx="11" fill="${pcol}"/>` +
+      `<text x="72" y="21" text-anchor="middle" font-size="${psize}" font-weight="700" fill="#fff" letter-spacing="${ptag.length > 8 ? 0.6 : 1.2}">${esc(ptag)}${source.providerForced ? ' •' : ''}</text>`;
+    inner += icon(remote ? 'remote' : 'page', 54, 32, 36, '#1c1d21', 1.8);
+    inner += `<text x="72" y="90" text-anchor="middle" font-size="22" font-weight="700" fill="#1c1d21">${page === 0 ? '1–6' : '7–12'}</text>`;
+    inner += `<text x="72" y="109" text-anchor="middle" font-size="13" font-weight="600" fill="#5d6068">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
+  } else {
+    inner += icon(remote ? 'remote' : 'page', 50, 10, 44, '#1c1d21', 1.8);
+    inner += `<text x="72" y="84" text-anchor="middle" font-size="22" font-weight="700" fill="#1c1d21">${page === 0 ? '1–6' : '7–12'}</text>`;
+    inner += `<text x="72" y="105" text-anchor="middle" font-size="14" font-weight="600" fill="#5d6068">${pages > 1 ? `PAGE ${page + 1}/${pages}` : 'SLOTS'}${overflow ? ` +${overflow}` : ''}</text>`;
+  }
   if (source) {
     const tag = String(source.label || '').toUpperCase().slice(0, 12);
     const color = source.online === false ? COLORS.error : remote ? '#2563eb' : '#5d6068';
-    inner += `<rect x="10" y="114" width="124" height="24" rx="12" fill="${color}"/>` +
-      `<text x="72" y="131" text-anchor="middle" font-size="13" font-weight="700" fill="#fff" letter-spacing="1">${esc(tag)}${source.forced ? ' •' : ''}</text>`;
+    inner += `<rect x="10" y="116" width="124" height="22" rx="11" fill="${color}"/>` +
+      `<text x="72" y="132" text-anchor="middle" font-size="12" font-weight="700" fill="#fff" letter-spacing="1">${esc(tag)}${source.forced ? ' •' : ''}</text>`;
   }
   return frame(inner, bg);
 }
@@ -229,20 +250,32 @@ function modelLabel(id) {
   return ver ? `${fam} ${ver}` : fam;
 }
 
-function modelFace(model, pending) {
-  const name = modelLabel(model);
-  const c = MODEL_TINT[modelFamily(model)] || '#8a8e99';
+function modelFace(model, pending, provider = null) {
+  const famFn = (provider && provider.modelFamily) || modelFamily;
+  const lblFn = (provider && provider.modelLabel) || modelLabel;
+  const list = (provider && provider.modelsList ? provider.modelsList() : (provider && provider.models)) || MODELS;
+  const tints = (provider && provider.modelTint) || MODEL_TINT;
+  const fam = famFn(model);
+  const name = lblFn(model);
+  const c = (typeof tints === 'function' ? tints(model, list) : tints[fam]) || (provider && provider.accent) || '#8a8e99';
   let inner = `<text x="72" y="28" text-anchor="middle" font-size="15" font-weight="600" fill="#8a8e99" letter-spacing="2">MODEL</text>`;
   inner += icon('model', 54, 36, 36, c, 1.8);
   const size = name.length > 9 ? 22 : name.length > 6 ? 26 : 31;
   inner += `<text x="72" y="104" text-anchor="middle" font-size="${size}" font-weight="700" fill="#fff">${esc(name)}</text>`;
-  const i = MODELS.indexOf(modelFamily(model));
-  for (let k = 0; k < MODELS.length; k++) {
-    inner += `<circle cx="${54 + k * 12}" cy="120" r="${k === i ? 4.5 : 3}" fill="${k === i ? c : '#34363d'}"/>`;
+  const pickerOnly = !!(provider && provider.modelPickerOnly);
+  const n = list.length;
+  if (n > 0) {
+    let i = list.findIndex(m => String(m).toLowerCase() === String(model || '').toLowerCase());
+    if (i === -1) i = list.findIndex(m => famFn(m) === fam);
+    const step = n > 5 ? 10 : 12;
+    const start = 72 - ((n - 1) * step) / 2;
+    for (let k = 0; k < n; k++) {
+      inner += `<circle cx="${start + k * step}" cy="120" r="${k === i ? 4.5 : 3}" fill="${k === i ? c : '#34363d'}"/>`;
+    }
   }
   inner += pending
     ? `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="${COLORS.input}">SENDING…</text>`
-    : `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="600" fill="#5d6068">TAP TO CHANGE</text>`;
+    : `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="600" fill="#5d6068">${pickerOnly ? 'TAP TO PICK' : 'TAP TO CHANGE'}</text>`;
   return frame(inner);
 }
 
@@ -250,16 +283,25 @@ function modelFace(model, pending) {
 // are deliberately plain: one big glyph, or for the knob a level readout you can read at a
 // glance. Anything with body text is unreadable at that size.
 function stripFace(action, data = {}) {
+  const bar = data.providerAccent ? `<rect x="0" y="0" width="${U}" height="6" fill="${data.providerAccent}"/>` : '';
   if (action === 'effort') {
+    const list = Array.isArray(data.efforts) && data.efforts.length ? data.efforts : EFFORTS;
     const level = data.level || 'high';
-    const idx = Math.max(0, EFFORTS.indexOf(level));
-    const c = data.pending ? COLORS.input : '#a78bfa';
-    let inner = `<text x="72" y="36" text-anchor="middle" font-size="19" font-weight="600" fill="#8a8e99" letter-spacing="1">EFFORT</text>`;
+    const idx = Math.max(0, list.indexOf(level));
+    const c = data.pending ? COLORS.input : (data.providerAccent || '#a78bfa');
+    let inner = bar;
+    inner += `<text x="72" y="38" text-anchor="middle" font-size="19" font-weight="600" fill="#8a8e99" letter-spacing="1">EFFORT</text>`;
     inner += `<text x="72" y="86" text-anchor="middle" font-size="${level.length > 5 ? 32 : 38}" font-weight="700" fill="#fff">${esc(level)}</text>`;
-    // Five bars standing on a common baseline, growing to the right.
-    for (let i = 0; i < EFFORTS.length; i++) {
-      const h = 10 + i * 6;
-      inner += `<rect x="${20 + i * 22}" y="${128 - h}" width="16" height="${h}" rx="3" fill="${i <= idx ? c : '#2c2e35'}"/>`;
+    // Bars standing on a common baseline, growing to the right (5 for Claude, 6 for Codex).
+    const n = list.length;
+    const w = n > 5 ? 14 : 16;
+    const gap = n > 5 ? 4 : 6;
+    const step = w + gap;
+    const start = Math.round((U - (n * step - gap)) / 2);
+    const grow = n > 5 ? 5 : 6;
+    for (let i = 0; i < n; i++) {
+      const h = 10 + i * grow;
+      inner += `<rect x="${start + i * step}" y="${128 - h}" width="${w}" height="${h}" rx="3" fill="${i <= idx ? c : '#2c2e35'}"/>`;
     }
     return frame(inner);
   }
@@ -268,7 +310,7 @@ function stripFace(action, data = {}) {
   const live = action === 'voice' && data.listening;
   const tint = live ? '#ef4444' : ({ voice: '#38bdf8', stop: '#ef4444' }[action] || '#c7c9d1');
   const label = live ? 'LISTENING' : ({ voice: 'VOICE', stop: 'STOP' }[action] || '');
-  let inner = '';
+  let inner = bar;
   if (live) inner += `<rect width="144" height="144" fill="${tint}" opacity="${data.tick % 2 ? 0.22 : 0.1}"/>`;
   inner += icon(action, 36, 18, 72, tint, 2.1);
   if (label) {
