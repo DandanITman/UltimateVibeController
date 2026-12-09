@@ -1,8 +1,10 @@
-// Provider registry.
+// Provider registry: Claude Code and OpenAI Codex Desktop.
 const claude = require('./claude');
+const codex = require('./codex');
 
 const providers = new Map([
   ['claude', claude],
+  ['codex', codex],
 ]);
 
 function register(p) {
