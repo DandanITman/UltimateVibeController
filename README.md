@@ -53,8 +53,9 @@ nine controls.
 
 ## Setup
 
-You need **Node 20+**, **Windows**, the **Claude desktop app**, and a VSD N1 / MiraBox Stream
-Dock N1 (USB `5548:1002`).
+You need **Node 20+**, **Windows** or **macOS**, the **Claude desktop app**, and a VSD N1 /
+MiraBox Stream Dock N1 (USB `5548:1002`). The steps below are for Windows; see
+[macOS](#macos) for the Mac.
 
 ```powershell
 git clone https://github.com/DandanITman/UltimateVibeController
@@ -89,6 +90,63 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Starts now and at every login, no console window. Remove with `.\install.ps1 -Uninstall`.
 
+## macOS
+
+Same pad, same hook, same keys. Only the key sender, the paths and the autostart differ.
+
+**1. Install and check the hardware.**
+
+```bash
+git clone https://github.com/DandanITman/UltimateVibeController
+cd UltimateVibeController
+npm install
+node tools/selftest.js
+```
+
+Check the same things as on Windows: the numbered grid, the brightness ramp, and your key
+presses in the output.
+
+**2. Install the status hook.** Copy `hooks/claude-deck-hook.mjs` to `~/.claude/hooks/` and
+register it in `~/.claude/settings.json` for the same events as on Windows. Use the absolute
+path to `node`, because Claude may not run hooks with your shell's `PATH`:
+
+```json
+{ "type": "command", "command": "/path/to/node \"$HOME/.claude/hooks/claude-deck-hook.mjs\"", "async": true, "timeout": 5 }
+```
+
+**3. Run it at login.**
+
+```bash
+./install.sh
+```
+
+This installs a LaunchAgent (`~/Library/LaunchAgents/com.vibecontroller.deck.plist`) that
+starts the deck now and at every login, and restarts it if it exits. Remove it with
+`./install.sh --uninstall`.
+
+**4. Grant Accessibility.** The action keys press keys in Claude through System Events. Turn
+on the `node` binary that `install.sh` printed in System Settings > Privacy & Security >
+Accessibility. If you run the deck or `tools/try-key.js` from a terminal, that terminal needs
+Accessibility too.
+
+The deck keeps its config and log in `~/Library/Application Support/ClaudeDeck/`.
+
+### Mac shortcuts
+
+The Mac app does not answer to the Windows shortcuts. The deck sends these instead:
+
+| Key | Mac | Notes |
+|---|---|---|
+| Approve | `Cmd+Enter`, twice | Claude ignores the first press after a card appears, and any press while the message box holds text |
+| Reject | `Cmd+.` | `Esc` does not deny a tool card on the Mac |
+| Stop | `Esc` | |
+| Voice | `Cmd+D` | |
+| Reject (hold) | `Cmd+A`, `Backspace` | |
+
+`node tools/try-key.js '#.'` sends one shortcut to Claude after a 3 s countdown, to test it.
+The argument is a SendKeys string: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
+`{WAIT 450}` for a pause.
+
 ## Dictating prompts
 
 Press **Voice**, talk, press it again. That's it — the second press stops dictation and hits
@@ -106,7 +164,8 @@ Still sending too early? Raise `voiceSendMs` (tap) or `voiceHoldSendMs` (hold) i
 
 ## Tuning
 
-Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json`. All optional.
+Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
+`~/Library/Application Support/ClaudeDeck/config.json`). All optional.
 
 ```json
 {

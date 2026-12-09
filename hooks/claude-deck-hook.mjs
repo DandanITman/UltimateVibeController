@@ -2,9 +2,14 @@
 // It writes one small state file per session for the VSD Craft plugin to read.
 // It must never fail or slow Claude down, so every error is swallowed.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const STATE_DIR = path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local'), 'ClaudeDeck', 'state');
+// Same folder as src/platform.js DECK_DIR. This file is copied to ~/.claude/hooks, so it cannot import it.
+const LOCAL = process.platform === 'darwin'
+  ? path.join(os.homedir(), 'Library', 'Application Support')
+  : process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '.', 'AppData', 'Local');
+const STATE_DIR = path.join(LOCAL, 'ClaudeDeck', 'state');
 
 // Tools that stop and wait for the user in the desktop app.
 const WAITING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);

@@ -63,7 +63,7 @@ const ID_KNOB_RIGHT_ALT = 0x51;
 function loadJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
-const CONFIG = loadJson(path.join(process.env.LOCALAPPDATA || '', 'ClaudeDeck', 'config.json')) || {};
+const CONFIG = loadJson(path.join(require('./platform').DECK_DIR, 'config.json')) || {};
 // tools/learn.js writes this by watching you press every control. It beats any offset
 // copied from a sibling model, so it wins when present.
 const LEARNED = loadJson(path.join(__dirname, '..', 'reference', 'input-map.json'));

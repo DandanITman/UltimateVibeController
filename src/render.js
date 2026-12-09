@@ -1,6 +1,4 @@
 // Draws key faces as SVG, then rasterises them to the raw PNG/JPEG bytes the pad wants.
-const path = require('path');
-const fs = require('fs');
 
 let Resvg = null;
 try { ({ Resvg } = require('@resvg/resvg-js')); } catch { Resvg = null; }
@@ -12,8 +10,7 @@ try { jpeg = require('jpeg-js'); } catch { jpeg = null; }
 // the SVG viewBox stays at U and resvg scales it on the way out.
 const U = 144;
 let S = 144;
-const FONT_DIR = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
-const FONT_FILES = ['segoeui.ttf', 'seguisb.ttf', 'segoeuib.ttf'].map(f => path.join(FONT_DIR, f)).filter(f => fs.existsSync(f));
+const { FONT_FILES, FONT_FAMILY } = require('./platform');
 
 const COLORS = {
   idle: '#c7c9d1',
@@ -73,7 +70,7 @@ function wrap(text, maxChars, maxLines) {
 }
 
 function frame(inner, bg = '#0d0e10') {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="0 0 ${U} ${U}" font-family="Segoe UI">` +
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="0 0 ${U} ${U}" font-family="${FONT_FAMILY}">` +
     `<rect width="${U}" height="${U}" fill="${bg}"/>${inner}</svg>`;
 }
 
@@ -310,7 +307,7 @@ function render(svg) {
   if (!Resvg) throw new Error('@resvg/resvg-js is not installed, so key faces cannot be drawn');
   return new Resvg(svg, {
     fitTo: { mode: 'width', value: S },
-    font: { fontFiles: FONT_FILES, loadSystemFonts: FONT_FILES.length === 0, defaultFontFamily: 'Segoe UI' },
+    font: { fontFiles: FONT_FILES, loadSystemFonts: FONT_FILES.length === 0, defaultFontFamily: FONT_FAMILY },
   }).render();
 }
 
