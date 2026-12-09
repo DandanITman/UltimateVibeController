@@ -1,6 +1,8 @@
 # Vibe Controller setup. Run it from the project folder:
 #
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallCodexHook
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallAntigravityHook
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 #
 # It makes the deck start when you log in, with no console window.
@@ -8,7 +10,9 @@
 [CmdletBinding()]
 param(
   [switch]$Uninstall,
-  [switch]$NoStart
+  [switch]$NoStart,
+  [switch]$InstallCodexHook,
+  [switch]$InstallAntigravityHook
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +34,117 @@ function Get-DeckProcess {
       $_.CommandLine -match '(^|[\\/\s"])main\.js("|\s|$)' -and
       ($_.CommandLine -match 'VibeController' -or $_.CommandLine -match 'src[\\/]main\.js')
     }
+}
+
+# Copies hooks\codex-deck-hook.mjs to ~\.codex\hooks\ and merges its entries into ~\.codex\hooks.json
+# without disturbing any existing hooks (e.g. MCP tool hooks).
+function Install-CodexDeckHook($nodeExe) {
+  $srcHook = Join-Path $Root 'hooks\codex-deck-hook.mjs'
+  if (-not (Test-Path $srcHook)) { throw "hooks\codex-deck-hook.mjs not found." }
+  $codexDir = Join-Path $env:USERPROFILE '.codex'
+  $hooksDir = Join-Path $codexDir 'hooks'
+  $dstHook = Join-Path $hooksDir 'codex-deck-hook.mjs'
+  $hooksJson = Join-Path $codexDir 'hooks.json'
+
+  New-Item -ItemType Directory -Force -Path $hooksDir | Out-Null
+  Copy-Item -Path $srcHook -Destination $dstHook -Force
+  Write-Step "copied Codex hook to $dstHook"
+
+  if (Test-Path $hooksJson) {
+    $bak = "$hooksJson.vibe-backup"
+    if (-not (Test-Path $bak)) { Copy-Item -Path $hooksJson -Destination $bak -Force }
+  }
+
+  # Use Node to merge JSON cleanly (PowerShell 5.1 ConvertTo-Json can mangle nested arrays/UTF-8 BOMs).
+  $mergeScript = @'
+const fs = require('node:fs');
+const [hooksFile, hookScript] = process.argv.slice(-2);
+const EVENTS = [
+  'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
+  'PostToolUseFailure', 'PermissionRequest', 'Stop', 'Interrupt', 'SessionEnd',
+];
+const q = String.fromCharCode(34);
+const cmd = 'node ' + q + hookScript + q;
+let doc = {};
+if (fs.existsSync(hooksFile)) {
+  const raw = fs.readFileSync(hooksFile, 'utf8').replace(/^\uFEFF/, '').trim();
+  if (raw) doc = JSON.parse(raw);
+}
+if (!doc || typeof doc !== 'object') doc = {};
+if (!doc.hooks || typeof doc.hooks !== 'object') doc.hooks = {};
+let added = 0;
+for (const ev of EVENTS) {
+  if (!Array.isArray(doc.hooks[ev])) doc.hooks[ev] = [];
+  let found = false;
+  for (const group of doc.hooks[ev]) {
+    if (!Array.isArray(group && group.hooks)) continue;
+    for (const h of group.hooks) {
+      if (typeof h.command === 'string' && h.command.includes('codex-deck-hook')) {
+        h.command = cmd;
+        found = true;
+      }
+    }
+  }
+  if (!found) {
+    doc.hooks[ev].push({ hooks: [{ type: 'command', command: cmd, timeout: 5 }] });
+    added++;
+  }
+}
+const tmp = `${hooksFile}.${process.pid}.tmp`;
+fs.writeFileSync(tmp, JSON.stringify(doc, null, 4) + '\n', 'utf8');
+fs.renameSync(tmp, hooksFile);
+console.log(added);
+'@
+  $added = & $nodeExe -e $mergeScript $hooksJson $dstHook
+  if ($LASTEXITCODE -ne 0) { throw "Failed to merge $hooksJson" }
+  Write-Step "Codex hooks.json updated ($added event(s) added; existing hooks preserved)"
+}
+
+# Copies hooks\antigravity-deck-hook.mjs to ~\.gemini\config\hooks\ and merges the
+# "vibe-controller" hook entry into ~\.gemini\config\hooks.json without disturbing existing hooks.
+function Install-AntigravityDeckHook($nodeExe) {
+  $srcHook = Join-Path $Root 'hooks\antigravity-deck-hook.mjs'
+  if (-not (Test-Path $srcHook)) { throw "hooks\antigravity-deck-hook.mjs not found." }
+  $cfgDir = Join-Path $env:USERPROFILE '.gemini\config'
+  $hooksDir = Join-Path $cfgDir 'hooks'
+  $dstHook = Join-Path $hooksDir 'antigravity-deck-hook.mjs'
+  $hooksJson = Join-Path $cfgDir 'hooks.json'
+
+  New-Item -ItemType Directory -Force -Path $hooksDir | Out-Null
+  Copy-Item -Path $srcHook -Destination $dstHook -Force
+  Write-Step "copied Antigravity hook to $dstHook"
+
+  if (Test-Path $hooksJson) {
+    $bak = "$hooksJson.vibe-backup"
+    if (-not (Test-Path $bak)) { Copy-Item -Path $hooksJson -Destination $bak -Force }
+  }
+
+  $mergeScript = @'
+const fs = require('node:fs');
+const [hooksFile, hookScript] = process.argv.slice(-2);
+const q = String.fromCharCode(34);
+const cmd = 'node ' + q + hookScript + q;
+let doc = {};
+if (fs.existsSync(hooksFile)) {
+  const raw = fs.readFileSync(hooksFile, 'utf8').replace(/^\uFEFF/, '').trim();
+  if (raw) doc = JSON.parse(raw);
+}
+if (!doc || typeof doc !== 'object' || Array.isArray(doc)) doc = {};
+const handler = { type: 'command', command: cmd, timeout: 5 };
+doc['vibe-controller'] = {
+  SessionStart: [handler],
+  PreInvocation: [handler],
+  PostInvocation: [handler],
+  PostToolUse: [{ matcher: '*', hooks: [handler] }],
+  Stop: [handler],
+};
+const tmp = `${hooksFile}.${process.pid}.tmp`;
+fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+fs.renameSync(tmp, hooksFile);
+'@
+  & $nodeExe -e $mergeScript $hooksJson $dstHook
+  if ($LASTEXITCODE -ne 0) { throw "Failed to merge $hooksJson" }
+  Write-Step "Antigravity hooks.json updated (vibe-controller registered; existing hooks preserved)"
 }
 
 if ($Uninstall) {
@@ -64,15 +179,47 @@ $pad = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceI
 if ($pad) { Write-Step "pad found (USB 5548:1002)" }
 else { Write-Host "  WARNING: the VSD N1 is not plugged in. Install will continue." -ForegroundColor Yellow }
 
-# The Claude Code hook is what feeds the deck its session states.
+# The Claude Code hook is what feeds the deck its Claude session states.
 $hook = Join-Path $env:USERPROFILE '.claude\hooks\claude-deck-hook.mjs'
 $settings = Join-Path $env:USERPROFILE '.claude\settings.json'
 if (Test-Path $hook) {
   $hooked = (Get-Content $settings -Raw -ErrorAction SilentlyContinue) -match 'claude-deck-hook'
   if ($hooked) { Write-Step "Claude Code hook is installed and registered" }
-  else { Write-Host "  WARNING: the hook file exists but settings.json does not call it." -ForegroundColor Yellow }
+  else { Write-Host "  WARNING: the Claude hook file exists but settings.json does not call it." -ForegroundColor Yellow }
 } else {
-  Write-Host "  WARNING: ~/.claude/hooks/claude-deck-hook.mjs is missing, so slots will have no live state." -ForegroundColor Yellow
+  Write-Host "  WARNING: ~/.claude/hooks/claude-deck-hook.mjs is missing, so Claude slots will have no live state." -ForegroundColor Yellow
+}
+
+# Optional Codex Desktop hook install + status check.
+$codexDir = Join-Path $env:USERPROFILE '.codex'
+if ($InstallCodexHook) {
+  Install-CodexDeckHook $node
+} elseif (Test-Path $codexDir) {
+  $cxHook = Join-Path $codexDir 'hooks\codex-deck-hook.mjs'
+  $cxHooksJson = Join-Path $codexDir 'hooks.json'
+  if (Test-Path $cxHook) {
+    $cxHooked = (Get-Content $cxHooksJson -Raw -ErrorAction SilentlyContinue) -match 'codex-deck-hook'
+    if ($cxHooked) { Write-Step "Codex Desktop hook is installed and registered" }
+    else { Write-Host "  WARNING: ~/.codex/hooks/codex-deck-hook.mjs exists but hooks.json does not call it. Re-run with -InstallCodexHook." -ForegroundColor Yellow }
+  } else {
+    Write-Host "  TIP: Codex detected (~/.codex). Run .\install.ps1 -InstallCodexHook for live Codex slot states." -ForegroundColor Yellow
+  }
+}
+
+# Optional Antigravity App hook install + status check.
+$agyDir = Join-Path $env:USERPROFILE '.gemini\antigravity'
+if ($InstallAntigravityHook) {
+  Install-AntigravityDeckHook $node
+} elseif (Test-Path $agyDir) {
+  $agyHook = Join-Path $env:USERPROFILE '.gemini\config\hooks\antigravity-deck-hook.mjs'
+  $agyHooksJson = Join-Path $env:USERPROFILE '.gemini\config\hooks.json'
+  if (Test-Path $agyHook) {
+    $agyHooked = (Get-Content $agyHooksJson -Raw -ErrorAction SilentlyContinue) -match 'antigravity-deck-hook'
+    if ($agyHooked) { Write-Step "Antigravity hook is installed and registered" }
+    else { Write-Host "  WARNING: ~/.gemini/config/hooks/antigravity-deck-hook.mjs exists but hooks.json does not call it. Re-run with -InstallAntigravityHook." -ForegroundColor Yellow }
+  } else {
+    Write-Host "  TIP: Antigravity detected (~/.gemini/antigravity). Run .\install.ps1 -InstallAntigravityHook for live Antigravity slot states." -ForegroundColor Yellow
+  }
 }
 
 # --- autostart ----------------------------------------------------------
@@ -104,7 +251,7 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
   -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $set `
-  -Description 'Claude Code control deck on the VSD N1' | Out-Null
+  -Description 'Claude Code, Codex Desktop, and Antigravity control deck on the VSD N1' | Out-Null
 Write-Step "scheduled task '$TaskName' registered (at logon)"
 
 if (-not $NoStart) {

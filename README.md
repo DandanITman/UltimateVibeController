@@ -2,7 +2,7 @@
 
 # Ultimate Vibe Controller
 
-### The Ultimate Vibe Controller: See all your Claude Code sessions on a physical deck. Never touch your keyboard or alt-tab again.
+### The Ultimate Vibe Controller: See all your Claude Code, Codex Desktop, and Antigravity sessions on a physical deck. Never touch your keyboard or alt-tab again.
 
 <img src="docs/deck.webp" width="430" alt="The deck running: a finished session in green, ALL CLEAR on the alerts key, reasoning on high, and the model showing opus 5">
 
@@ -10,8 +10,8 @@
 
 ---
 
-You run a lot of Claude sessions. One is building, one is waiting on your approval, one died
-twenty minutes ago and you haven't noticed.
+You run a lot of Claude, Codex, and Antigravity sessions. One is building, one is waiting on your
+approval, one died twenty minutes ago and you haven't noticed.
 
 This puts all of them on a macro pad. One key per session, colour-coded, so you know the state
 of every one at a glance:
@@ -28,6 +28,18 @@ of every one at a glance:
 Look at a key, tap it, and you're in that session. Easy peasy. No window switching, no alt-tab
 archaeology.
 
+If you use **Claude Desktop**, **OpenAI Codex Desktop**, and/or **Google Antigravity**, the deck
+automatically follows whichever app is in front (and stays on whichever one you used last when
+another window is focused). Each app keeps its own sticky slot layout, and the Page key + top strip
+show whether the deck is currently driving **CLAUDE**, **CODEX**, or **ANTIGRAVITY**.
+
+- **How slot jumping works:** Claude and Codex support direct deep links
+  (`claude://code/continue?session=...` and `codex://threads/...`), so tapping a slot or **New**
+  switches silently in the background. Antigravity doesn't expose a deep link for jumping to an
+  existing conversation ID, so tapping an Antigravity slot opens its Conversations picker
+  (`Ctrl+K`), types the title, and presses `Enter` (and **New** while filtered to a project opens
+  `Ctrl+Shift+K`, types the project name, and presses `Enter`).
+
 It drives the pad over raw USB HID, so the vendor's software is not installed and not running.
 
 ## What each key does
@@ -37,25 +49,26 @@ nine controls.
 
 | Key | Tap | Hold |
 |---|---|---|
-| **Slots 1-6** | Jump to that session | Hide it until it does something new |
+| **Slots 1-6** | Jump to that session (`claude://`, `codex://`, or Antigravity `Ctrl+K`) | Hide it until it does something new |
 | **New** | New session in the current project's folder | |
-| **Approve** | `Ctrl+Enter`, approve the open card | |
-| **Reject** | `Esc`, deny it | Clear the message box |
+| **Approve** | Approve the open card (Claude: `Ctrl+Enter`, Codex: `Enter`, Antigravity: `Alt+Enter`) | |
+| **Reject** | Deny it (Claude/Codex: `Esc`, Antigravity: `Alt+Shift+Backspace`) | Clear the message box |
 | **Ship** | Types `push` | |
 | **Needs you** | Jump to whoever has waited longest | |
 | **Project** | Next of your 5 recent projects | Back to all projects |
-| **Model** | Cycle opus → sonnet → haiku → fable | Back to opus |
-| **Plan** | Types `/plan` | Types `/code-review` |
-| **Page** | Slots 1-6 / 7-12 | Cycle this PC → auto → remote PCs |
-| **Voice** (round) | Press to start talking, press again to send | Send, with extra time to finish |
-| **Stop** (round) | `Esc`, halt the agent | |
-| **Knob** | Turn: reasoning low → max | Press: apply now |
+| **Model** | Cycle models (Claude / Codex) or open model selector (Antigravity: `Ctrl+/`) | Back to default model |
+| **Plan** | Types `/plan` | `/code-review` (Claude), `/review` (Codex), `/boost` (Antigravity) |
+| **Page** | Slots 1-6 / 7-12 | Cycle auto → Claude → Codex → Antigravity → remote PCs |
+| **Voice** (round) | Press to start talking, press again to send (Claude: `Ctrl+D`, Codex: `Ctrl+Shift+D`, Antigravity: `Ctrl+M`) | Send, with extra time to finish |
+| **Stop** (round) | Halt the agent (Claude: `Esc`, Codex: double `Esc`, Antigravity: `Ctrl+D`) | |
+| **Knob** | Turn: reasoning low → max (Claude/Codex) · Press: apply now (Antigravity: `Ctrl+/`) | |
 
 ## Setup
 
-You need **Node 20+**, **Windows** or **macOS**, the **Claude desktop app**, and a VSD N1 /
-MiraBox Stream Dock N1 (USB `5548:1002`). The steps below are for Windows; see
-[macOS](#macos) for the Mac.
+You need **Node 20+** (**Node 24+** for Codex and Antigravity SQLite reading), **Windows** or
+**macOS**, any of the **Claude**, **Codex**, or **Antigravity** desktop apps, and a VSD N1 /
+MiraBox Stream Dock N1 (USB `5548:1002`). The steps below are for Windows; see [macOS](#macos) for
+the Mac (macOS currently ships with Claude Desktop tested).
 
 ```powershell
 git clone https://github.com/DandanITman/UltimateVibeController
@@ -73,19 +86,32 @@ Is "1" on the top-left key, and does each number fill its key? If not, see
 [Tuning](#tuning) below. If the screens stay on the pad's built-in calculator, that's
 covered in [Troubleshooting](#troubleshooting).
 
-**2. Install the status hook.** This is what makes the slots live. Copy
-[`hooks/claude-deck-hook.mjs`](hooks/claude-deck-hook.mjs) to `~/.claude/hooks/` and register
-it in `~/.claude/settings.json` for these events:
+**2. Install the status hooks.** This is what makes the slots live.
 
-```
-SessionStart  UserPromptSubmit  PreToolUse  PostToolUse  PostToolUseFailure
-PermissionRequest  PermissionDenied  Stop  StopFailure  SessionEnd  Notification
-```
+- **Claude Code:** Copy [`hooks/claude-deck-hook.mjs`](hooks/claude-deck-hook.mjs) to
+  `~/.claude/hooks/` and register it in `~/.claude/settings.json` for these events:
+
+  ```
+  SessionStart  UserPromptSubmit  PreToolUse  PostToolUse  PostToolUseFailure
+  PermissionRequest  PermissionDenied  Stop  StopFailure  SessionEnd  Notification
+  ```
+
+- **Codex Desktop:** Run `.\install.ps1 -InstallCodexHook` below, which copies
+  [`hooks/codex-deck-hook.mjs`](hooks/codex-deck-hook.mjs) to `~/.codex/hooks/` and merges it into
+  `~/.codex/hooks.json` without touching your existing hooks. If Codex prompts you to trust the new
+  hook, approve it under **Settings → Hooks**.
+
+- **Antigravity App:** Run `.\install.ps1 -InstallAntigravityHook` below, which copies
+  [`hooks/antigravity-deck-hook.mjs`](hooks/antigravity-deck-hook.mjs) to `~/.gemini/config/hooks/`
+  and registers `"vibe-controller"` in `~/.gemini/config/hooks.json` without touching your existing
+  hooks.
 
 **3. Run it.**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
+# or also install/merge the Codex and/or Antigravity hooks:
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallCodexHook -InstallAntigravityHook
 ```
 
 Starts now and at every login, no console window. Remove with `.\install.ps1 -Uninstall`.
@@ -157,8 +183,8 @@ For a long prompt, **hold** the button to finish instead of tapping it. That wai
 second and a half before pressing Enter, so a transcript that is still catching up has time
 to land.
 
-Your words go into Claude's composer through Claude's own dictation, so you can say
-anything, slash commands included.
+Your words go into Claude's, Codex's, or Antigravity's composer through each app's built-in
+dictation, so you can say anything, slash commands included.
 
 Still sending too early? Raise `voiceSendMs` (tap) or `voiceHoldSendMs` (hold) in the config.
 
@@ -186,6 +212,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
 - **`slotScheme`** — `identity` means slot 1 is top-left. If your images land on the wrong
   rows, use `flip-rows`.
 - **`windowHours`** — how far back a session counts as current.
+- **`codexModels`** — optional array of Codex model slugs (e.g. `["gpt-5.3-codex", "gpt-5-mini"]`)
+  to override the automatic list read from `~/.codex/models_cache.json`.
 
 To rearrange the keys, edit the `GRID` array at the top of
 [`src/keymap.js`](src/keymap.js). That's the whole layout.
@@ -199,11 +227,18 @@ the notes below, this one is nasty.
 **Keys are blank.** Check `%LOCALAPPDATA%\ClaudeDeck\deck.log`. If the pad wasn't found,
 replug it and make sure nothing else has it open (the vendor app included).
 
-**Slots are empty.** The hook isn't registered. Check `~/.claude/settings.json` mentions
-`claude-deck-hook`.
+**Slots are empty.** For Claude, check `~/.claude/settings.json` mentions `claude-deck-hook`.
+For Codex, run `.\install.ps1 -InstallCodexHook`. For Antigravity, run
+`.\install.ps1 -InstallAntigravityHook` (Codex and Antigravity both require Node 24+ so
+`node:sqlite` can read their local session databases).
 
-**Keys do nothing.** The key sender needs to find the Claude window, so the desktop app must
-be running, not just the CLI.
+**Slots show recent sessions after closing and reopening an app.** Slots aren't tied to open tabs —
+they show every unarchived session active within `windowHours` (12 hours by default) in sticky
+positions. Hold a slot key to hide it until it gets new activity, or lower `windowHours` in
+`config.json`.
+
+**Keys do nothing.** The key sender needs to find the Claude, Codex, or Antigravity window, so the
+desktop app must be running, not just the CLI.
 
 ## Notes from reverse-engineering this thing
 
@@ -235,12 +270,13 @@ bad data may brick the device.
 ## How it works
 
 ```
-device.js    opens the pad, chunks writes, turns reports into events
-protocol.js  the byte layouts. The only file that knows the wire format.
-keymap.js    which key does what. Edit GRID to rearrange.
-render.js    draws each key as SVG, rasterises to JPEG
-store.js     builds the session list from the hook + Claude's session records
-main.js      the app: key handling, drawing loop, actions
+device.js       opens the pad, chunks writes, turns reports into events
+protocol.js     the byte layouts. The only file that knows the wire format.
+keymap.js       which key does what. Edit GRID to rearrange.
+providers/      Claude, Codex, and Antigravity session readers, links, models, keystroke maps
+render.js       draws each key as SVG, rasterises to JPEG
+store.js        builds the session list from a provider snapshot (sticky slots, projects)
+main.js         the app: front-app switching, key handling, drawing loop, actions
 ```
 
 Key faces are drawn in a fixed 144-unit square and scaled on output, so the layout holds at
@@ -254,7 +290,9 @@ is the optional remote-PC agent, which you configure and point at your own machi
 | | |
 |---|---|
 | `node tools/selftest.js` | Bring the pad up, draw a numbered grid |
-| `node tools/faces.js --demo` | Render the whole deck to an HTML page |
+| `node tools/faces.js --demo` | Render the Claude deck to an HTML page |
+| `node tools/faces.js --demo --provider codex` | Render the Codex deck to an HTML page |
+| `node tools/faces.js --demo --provider antigravity` | Render the Antigravity deck to an HTML page |
 | `node tools/probe.js watch` | Dump raw input reports, changed bytes marked |
 | `node tools/learn.js` | Learn the button layout by watching you press them |
 | `node tools/brightness.js` | Is the pad listening at all? |
