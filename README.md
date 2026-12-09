@@ -42,7 +42,7 @@ nine controls.
 | **Approve** | `Ctrl+Enter`, approve the open card | |
 | **Reject** | `Esc`, deny it | Clear the message box |
 | **Ship** | Types `push` | |
-| **Needs you** | Jump to whoever has waited longest | |
+| **Needs you** | Jump to whoever has waited longest; press again for the next | |
 | **Project** | Next of your 5 recent projects | Back to all projects |
 | **Model** | Cycle opus → sonnet → haiku → fable | Back to opus |
 | **Plan** | Types `/plan` | Types `/code-review` |
@@ -143,9 +143,11 @@ The Mac app does not answer to the Windows shortcuts. The deck sends these inste
 | Voice | `Cmd+D` | |
 | Reject (hold) | `Cmd+A`, `Backspace` | |
 
-`node tools/try-key.js '#.'` sends one shortcut to Claude after a 3 s countdown, to test it.
-The argument is a SendKeys string: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
-`{WAIT 450}` for a pause.
+To change any of them, on either OS, put a `"shortcuts"` object in `config.json`, for example
+`{ "shortcuts": { "reject": "#." } }`. The names are `approve`, `reject`, `stop`, `clear` and
+`dictate`. The values are SendKeys strings: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
+`{WAIT 450}` for a pause. `node tools/try-key.js '#.'` sends one shortcut to Claude after a
+3 s countdown, to test it.
 
 ## Dictating prompts
 
@@ -177,7 +179,8 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
   "projectCount": 5,
   "effortApplyMs": 2000,
   "voiceSendMs": 1000,
-  "voiceHoldSendMs": 2500
+  "voiceHoldSendMs": 2500,
+  "voiceTapSends": true
 }
 ```
 
@@ -185,6 +188,10 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
   If your art looks cropped or small, try the other.
 - **`slotScheme`** — `identity` means slot 1 is top-left. If your images land on the wrong
   rows, use `flip-rows`.
+- **`voiceTapSends`** — `false` makes a tap on Voice only stop dictation, so you can review
+  the text first. Holding still sends.
+- **`keyTheme`** — `"dark"` draws the action, Page and Project keys on black. The Project
+  key turns purple whenever a project filter is on.
 - **`windowHours`** — how far back a session counts as current.
 
 To rearrange the keys, edit the `GRID` array at the top of

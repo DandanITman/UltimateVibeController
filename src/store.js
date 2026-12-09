@@ -291,7 +291,7 @@ class Store {
       const res = resolve(null, h, this.cfg, now);
       const root = projectRoot(h.cwd);
       all.set(key, {
-        key, hostId: h.hostSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
+        key, hostId: h.hostSessionId || '', cliSessionId: h.cliSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
         project: base(root), root, effort: '', lastActivity: h.at, lastFocusedAt: 0, ...res,
       });
     }
@@ -306,11 +306,12 @@ class Store {
     const sessions = new Map([...all].filter(([, s]) => !this.project || sameProject(s.root, this.project)));
     this.sessions = sessions;
 
-    // Sticky slots: a session keeps its key until it leaves; new ones take the first free slot.
-    let changed = false;
-    for (let i = 0; i < this.slots.length; i++) {
-      if (this.slots[i] && !sessions.has(this.slots[i])) { this.slots[i] = null; changed = true; }
-    }
+    // Sticky slots: a session keeps its place until it leaves, then the ones after it shift up
+    // to close the gap. New sessions take the first free slot.
+    const kept = this.slots.filter(k => k && sessions.has(k));
+    const packed = [...kept, ...new Array(this.slots.length - kept.length).fill(null)];
+    let changed = packed.some((k, i) => k !== this.slots[i]);
+    this.slots = packed;
     const placed = new Set(this.slots.filter(Boolean));
     const waiting = [...sessions.values()].filter(s => !placed.has(s.key)).sort((a, b) => b.lastActivity - a.lastActivity);
     for (const s of waiting) {
@@ -351,7 +352,8 @@ class Store {
     if (!s) return;
     this.hidden[key] = s.lastActivity;
     const i = this.slots.indexOf(key);
-    if (i !== -1) this.slots[i] = null;
+    // Close the gap: later sessions shift up one slot, so the board has no hole in the middle.
+    if (i !== -1) { this.slots.splice(i, 1); this.slots.push(null); }
     this.save();
   }
 
