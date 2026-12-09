@@ -1,38 +1,44 @@
 // macOS counterpart of sendkeys.ps1. Same protocol: one JSON command per line on stdin,
-// one reply line on stdout. Ops: open (url), focus, keys (SendKeys string), type (text + optional Enter), fg.
+// one reply line on stdout. Ops: open (url), focus, keys (SendKeys string), type (text + optional Enter), seq (steps), fg.
 // Keystrokes go through System Events, so the process running this needs Accessibility permission.
 const { execFile } = require('node:child_process');
 const readline = require('node:readline');
 
-const APP = 'Claude';
+const APP_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const appFor = target => APP_NAMES[String(target || 'claude').toLowerCase()] || 'Claude';
 
 // SendKeys named keys -> macOS virtual key codes.
 const KEY_CODES = {
   ENTER: 36, RETURN: 36, ESC: 53, ESCAPE: 53, BACKSPACE: 51, BS: 51, DEL: 117, DELETE: 117,
   TAB: 48, UP: 126, DOWN: 125, LEFT: 123, RIGHT: 124, HOME: 115, END: 119, SPACE: 49,
 };
-// SendKeys modifier prefixes. ^ stays Control here; Mac-specific remaps belong in main.js.
+// SendKeys modifier prefixes. ^ stays Control here; Mac-specific remaps belong in src/providers/.
 const MODIFIERS = { '^': 'control down', '+': 'shift down', '%': 'option down', '#': 'command down' };
 
-const esc = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+const esc = s => String(s).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
 // Turn a SendKeys string such as "^a{BACKSPACE}" into AppleScript System Events lines.
 function sendKeysToScript(keys) {
+  const s = String(keys || '');
   const lines = [];
   let mods = [];
-  for (let i = 0; i < keys.length; i++) {
-    const c = keys[i];
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
     if (MODIFIERS[c]) { mods.push(MODIFIERS[c]); continue; }
     let stroke;
     if (c === '{') {
-      const end = keys.indexOf('}', i + 1);
-      const name = keys.slice(i + 1, end);
-      i = end;
-      // Mac-only extension: {WAIT 450} pauses, so Claude sees two presses as separate.
-      const wait = /^WAIT (\d+)$/i.exec(name);
-      if (wait) { lines.push(`delay ${Number(wait[1]) / 1000}`); mods = []; continue; }
-      const code = KEY_CODES[name.toUpperCase()];
-      stroke = code !== undefined ? `key code ${code}` : `keystroke "${esc(name)}"`;
+      const end = s.indexOf('}', i + 1);
+      if (end === -1) {
+        stroke = 'keystroke "{"';
+      } else {
+        const name = s.slice(i + 1, end);
+        i = end;
+        // Mac-only extension: {WAIT 450} pauses, so Claude sees two presses as separate.
+        const wait = /^WAIT (\d+)$/i.exec(name);
+        if (wait) { lines.push(`delay ${Number(wait[1]) / 1000}`); mods = []; continue; }
+        const code = KEY_CODES[name.toUpperCase()];
+        stroke = code !== undefined ? `key code ${code}` : `keystroke "${esc(name)}"`;
+      }
     } else {
       stroke = `keystroke "${esc(c)}"`;
     }
@@ -52,35 +58,49 @@ function osascript(lines) {
 
 // Claude ignores Cmd+Enter / Cmd+. for ~400 ms after its window gains focus, so wait longer
 // when we had to bring it forward, and barely at all when it was already in front.
-const focusLines = [
+const focusLines = app => [
   'tell application "System Events" to set frontApp to name of first process whose frontmost is true',
-  `if frontApp is not "${APP}" then`,
-  `  tell application "${APP}" to activate`,
+  `if frontApp is not "${app}" then`,
+  `  tell application "${app}" to activate`,
   '  delay 0.5',
   'end if',
 ];
 const systemEvents = body => ['tell application "System Events"', ...body, 'end tell'];
 
 async function handle(cmd) {
+  const app = appFor(cmd.target);
   switch (cmd.op) {
     case 'open':
       await new Promise(r => execFile('open', [cmd.url], () => r()));
-      await osascript(['delay 0.4', ...focusLines]);
+      await osascript(['delay 0.4', ...focusLines(app)]);
       return 'ok open';
     case 'focus':
-      return `ok focus ${!(await osascript(focusLines)).startsWith('err')}`;
+      return `ok focus ${!(await osascript(focusLines(app))).startsWith('err')}`;
     case 'fg':
-      // Only used on Windows, to follow Remote Desktop windows. Nothing to report here.
-      return 'fg {"proc":"","title":""}';
+      // Only used on Windows, to follow front apps and Remote Desktop windows.
+      return 'fg {"proc":"","title":"","path":""}';
     case 'keys': {
-      const out = await osascript([...focusLines, ...systemEvents(sendKeysToScript(cmd.keys))]);
+      const out = await osascript([...focusLines(app), ...systemEvents(sendKeysToScript(cmd.keys))]);
       return out.startsWith('err') ? out : 'ok keys true';
     }
     case 'type': {
       const body = [`keystroke "${esc(cmd.text)}"`];
       if (cmd.enter) body.push('delay 0.12', `key code ${KEY_CODES.ENTER}`);
-      const out = await osascript([...focusLines, ...systemEvents(body)]);
+      const out = await osascript([...focusLines(app), ...systemEvents(body)]);
       return out.startsWith('err') ? out : 'ok type true';
+    }
+    case 'seq': {
+      const body = [];
+      for (const step of (Array.isArray(cmd.steps) ? cmd.steps : [])) {
+        if (step.wait) body.push(`delay ${Math.max(0, Number(step.wait) || 0) / 1000}`);
+        else if (step.keys) body.push(...sendKeysToScript(step.keys));
+        else if (step.type !== undefined || step.text !== undefined) {
+          body.push(`keystroke "${esc(step.type !== undefined ? step.type : step.text)}"`);
+          if (step.enter) body.push('delay 0.12', `key code ${KEY_CODES.ENTER}`);
+        }
+      }
+      const out = await osascript([...focusLines(app), ...systemEvents(body)]);
+      return out.startsWith('err') ? out : 'ok seq true';
     }
     default:
       return `unknown ${cmd.op}`;

@@ -1,30 +1,14 @@
-// Builds the session list from two sources:
-// 1. The Claude desktop app's own session records (title, archived, effort, post-turn status).
-// 2. The state files our Claude Code hook writes (live working / needs-you / error).
-// snapshot() reads both on this PC. The remote agent serves the same snapshot over the network,
-// so a Store can show either this PC or a remote one.
+// Builds the session list from a provider's snapshot:
+// 1. The desktop app's own session records (title, archived, effort, model, status).
+// 2. The state files our status hook writes (live working / needs-you / error).
+// Providers implement snapshot(); remote agents serve the same snapshot JSON over HTTP,
+// so Store works identically for local or remote PCs and for Claude or Codex.
 const fs = require('fs');
 const path = require('path');
 
-const { LOCAL, ROAMING: APPDATA, DECK_DIR, CLAUDE_HOME, IS_MAC } = require('./platform');
+const { LOCAL, ROAMING: APPDATA, DECK_DIR } = require('./platform');
 const STATE_DIR = path.join(DECK_DIR, 'state');
-
-// The Store (MSIX) build of Claude redirects its AppData writes, and those of the hooks it runs,
-// into %LOCALAPPDATA%\Packages\<Claude package>\LocalCache. Look in both places.
-function claudePackages() {
-  if (IS_MAC) return [];
-  try {
-    return fs.readdirSync(path.join(LOCAL, 'Packages')).filter(d => /claude/i.test(d)).map(d => path.join(LOCAL, 'Packages', d, 'LocalCache'));
-  } catch { return []; }
-}
-function desktopRoots() {
-  return [path.join(APPDATA, 'Claude', 'claude-code-sessions'), ...claudePackages().map(p => path.join(p, 'Roaming', 'Claude', 'claude-code-sessions'))];
-}
-function stateDirs() {
-  return [STATE_DIR, ...claudePackages().map(p => path.join(p, 'Local', 'ClaudeDeck', 'state'))];
-}
 const CONFIG_FILE = path.join(DECK_DIR, 'config.json');
-const PROJECTS_DIR = path.join(CLAUDE_HOME, 'projects');
 const DAY = 86400 * 1000;
 
 const DEFAULT_CONFIG = {
@@ -37,19 +21,29 @@ const DEFAULT_CONFIG = {
   remotes: {},            // { "<rdp host name>": { "url": "http://<tailscale ip>:47615", "token": "..." } }
 };
 
+let cfgCache = { mtimeMs: -1, cfg: null };
 function loadConfig() {
-  try { return { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { return { ...DEFAULT_CONFIG }; }
+  try {
+    const st = fs.statSync(CONFIG_FILE);
+    if (cfgCache.cfg && cfgCache.mtimeMs === st.mtimeMs) return cfgCache.cfg;
+    const cfg = { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) };
+    cfgCache = { mtimeMs: st.mtimeMs, cfg };
+    return cfg;
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
 }
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-// Claude Code appends to the session transcript all through a turn, so a fresh mtime means "working".
-function transcriptMtime(cwd, cliSessionId) {
-  if (!cwd || !cliSessionId) return 0;
-  const dir = String(cwd).replace(/[^A-Za-z0-9]/g, '-');
-  try { return fs.statSync(path.join(PROJECTS_DIR, dir, `${cliSessionId}.jsonl`)).mtimeMs; } catch { return 0; }
+// Strip Windows extended-length path prefixes (\\?\D:\foo -> D:\foo, \\?\UNC\a\b -> \\a\b).
+function cleanPath(p) {
+  const s = String(p || '');
+  if (/^\\\\\?\\UNC\\/i.test(s)) return '\\\\' + s.slice(8);
+  if (/^\\\\\?\\[A-Za-z]:[\\/]/.test(s)) return s.slice(4);
+  return s;
 }
 
 // The repo a session belongs to. Worktrees count as their main repo.
@@ -58,98 +52,7 @@ function projectRoot(cwd, anchors) {
   if (anchors && anchors.commonDir && /[\\/]\.git$/i.test(anchors.commonDir)) p = anchors.commonDir.replace(/[\\/]\.git$/i, '');
   else if (anchors && anchors.gitRoot) p = anchors.gitRoot;
   else p = cwd || '';
-  return p.replace(/[\\/]\.(claude[\\/])?worktrees[\\/].*$/i, '').replace(/[\\/]+$/, '');
-}
-
-// Desktop session records are 50-100 KB each and there can be hundreds. Parse only changed files.
-const recordCache = new Map(); // file -> { mtimeMs, rec }
-function desktopRecords(sinceMs) {
-  const out = [];
-  for (const root of desktopRoots()) {
-  let accounts = [];
-  try { accounts = fs.readdirSync(root); } catch { continue; }
-  for (const a of accounts) {
-    let orgs = [];
-    try { orgs = fs.readdirSync(path.join(root, a)); } catch { continue; }
-    for (const o of orgs) {
-      const dir = path.join(root, a, o);
-      let files = [];
-      try { files = fs.readdirSync(dir); } catch { continue; }
-      for (const f of files) {
-        if (!f.startsWith('local_') || !f.endsWith('.json')) continue;
-        const file = path.join(dir, f);
-        let st;
-        try { st = fs.statSync(file); } catch { continue; }
-        if (st.mtimeMs < sinceMs) continue;
-        const hit = recordCache.get(file);
-        if (hit && hit.mtimeMs === st.mtimeMs) { out.push(hit.rec); continue; }
-        const j = readJson(file);
-        if (!j || !j.sessionId) continue;
-        const rec = {
-          id: j.sessionId,
-          cliSessionId: j.cliSessionId || '',
-          title: j.title || '',
-          cwd: j.cwd || '',
-          root: projectRoot(j.originCwd || j.cwd, j.gitAnchors),
-          archived: !!j.isArchived,
-          effort: j.effort || '',
-          // Full id, e.g. "claude-opus-5". The deck shortens it for display.
-          model: j.model || '',
-          createdAt: j.createdAt || 0,
-          lastActivityAt: j.lastActivityAt || 0,
-          lastFocusedAt: j.lastFocusedAt || 0,
-          latestUserFrameAt: j.latestUserFrameAt || 0,
-          completedTurns: j.completedTurns || 0,
-          summary: j.postTurnSummary ? { status_category: j.postTurnSummary.status_category, status_detail: j.postTurnSummary.status_detail, needs_action: j.postTurnSummary.needs_action } : null,
-          summaryFresh: !!(j.postTurnSummary && j.postTurnSummaryFor && j.postTurnSummaryFor === j.lastAssistantUuid),
-        };
-        recordCache.set(file, { mtimeMs: st.mtimeMs, rec });
-        out.push(rec);
-      }
-    }
-  }
-  }
-  return out;
-}
-
-function hookStates() {
-  const byKey = new Map();
-  for (const dir of stateDirs()) {
-    let files = [];
-    try { files = fs.readdirSync(dir); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      const j = readJson(path.join(dir, f));
-      if (j && j.key && !(byKey.get(j.key) && byKey.get(j.key).at >= j.at)) byKey.set(j.key, j);
-    }
-  }
-  return [...byKey.values()];
-}
-
-// Where this PC keeps things, for troubleshooting a remote PC without file access. Paths and counts only.
-function diagnose() {
-  const count = dir => { try { return fs.readdirSync(dir).length; } catch { return -1; } };
-  const settings = path.join(CLAUDE_HOME, 'settings.json');
-  let hooked = false;
-  try { hooked = fs.readFileSync(settings, 'utf8').includes('claude-deck-hook'); } catch {}
-  return {
-    host: process.env.COMPUTERNAME || require('node:os').hostname(), node: process.version, appdata: APPDATA, localappdata: LOCAL,
-    claudePackages: claudePackages(),
-    desktopRoots: desktopRoots().map(d => ({ dir: d, entries: count(d) })),
-    stateDirs: stateDirs().map(d => ({ dir: d, entries: count(d) })),
-    projectsDir: { dir: PROJECTS_DIR, entries: count(PROJECTS_DIR) },
-    settingsHasDeckHooks: hooked,
-    hookFileExists: fs.existsSync(path.join(CLAUDE_HOME, 'hooks', 'claude-deck-hook.mjs')),
-  };
-}
-
-// Everything a Store needs from one PC, as plain JSON.
-function snapshot(cfg = loadConfig()) {
-  const now = Date.now();
-  const since = now - Math.max(cfg.windowHours * 3600 * 1000, cfg.projectDays * DAY);
-  const records = desktopRecords(since).map(r => (now - r.lastActivityAt < cfg.windowHours * 3600 * 1000 + DAY
-    ? { ...r, tm: transcriptMtime(r.cwd, r.cliSessionId) } : r));
-  return { now, host: process.env.COMPUTERNAME || '', records, hooks: hookStates() };
+  return cleanPath(p).replace(/[\\/]\.(claude|codex)[\\/]worktrees[\\/].*$/i, '').replace(/[\\/]\.worktrees[\\/].*$/i, '').replace(/[\\/]+$/, '');
 }
 
 function summaryState(cat, cfg) {
@@ -163,7 +66,7 @@ function summaryState(cat, cfg) {
   }
 }
 
-const base = p => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
+const base = p => cleanPath(p).split(/[\\/]/).filter(Boolean).pop() || '';
 // Projects are grouped by folder name, so one repo cloned in two places (C:\src\X, D:\src\X) is one project.
 const sameProject = (root, name) => base(root).toLowerCase() === String(name || '').toLowerCase();
 
@@ -180,9 +83,17 @@ function resolve(rec, hook, cfg, now) {
   }
   if (!state && rec) {
     const hookAt = hook ? hook.at : 0;
-    // No live hook state (session started before the hook was installed): a transcript written
-    // in the last few seconds means a turn is running.
-    if ((!hook || hook.state === 'idle' || (hook.state === 'stopped' && tm > hook.at + 3000)) && now - tm < cfg.workingFallbackSec * 1000 && tm > rec.lastActivityAt) {
+    const hookStoppedAfter = hook && hook.state === 'stopped' && hook.at >= tm - 3000;
+    // Rollout-based working/input/error signal (used by Codex and Antigravity when no hook has fired yet).
+    if (rec.rolloutState === 'input' && (!hook || hook.at <= (rec.rolloutAt || tm) + 2000)) {
+      state = 'input'; since = rec.rolloutAt || tm || rec.lastActivityAt;
+    } else if (rec.rolloutState === 'working' && !hookStoppedAfter && now - Math.max(tm, rec.lastActivityAt) < 10 * 60 * 1000) {
+      state = 'working'; since = rec.rolloutAt || tm || rec.lastActivityAt;
+    } else if (rec.rolloutState === 'error' && (!hook || hook.at <= (rec.rolloutAt || tm) + 2000)) {
+      state = 'error'; since = rec.rolloutAt || tm || rec.lastActivityAt;
+    } else if ((!hook || hook.state === 'idle' || (hook.state === 'stopped' && tm > hook.at + 3000)) && now - tm < cfg.workingFallbackSec * 1000 && tm > rec.lastActivityAt) {
+      // No live hook state (session started before the hook was installed): a transcript written
+      // in the last few seconds means a turn is running.
       state = 'working'; since = rec.latestUserFrameAt || tm;
     } else if (rec.summary && (rec.summaryFresh || !hook)) {
       // Right after Stop the app is still writing its summary; until then the old one is stale, so show done.
@@ -191,21 +102,40 @@ function resolve(rec, hook, cfg, now) {
       detail = rec.summary.needs_action || rec.summary.status_detail || '';
     }
     if (!state && hook && hook.state === 'stopped') { state = 'done'; since = hook.at; }
+    if (!state && rec.rolloutState === 'done') { state = 'done'; since = rec.rolloutAt || rec.lastActivityAt || rec.createdAt; }
     if (!state) { state = rec.completedTurns > 0 ? 'done' : 'idle'; since = rec.lastActivityAt || rec.createdAt; }
   }
   if (!state && hook) { state = hook.state === 'stopped' ? 'done' : 'idle'; since = hook.at; }
   // Done and you have looked at it since: dim it.
-  if (state === 'done' && rec && rec.lastFocusedAt > since + 1000) state = 'seen';
+  if (state === 'done' && rec) {
+    if (typeof rec.read === 'boolean') {
+      // Providers with explicit read receipts (Codex): respect read flag unless a newer Stop hook just arrived.
+      if (rec.read && !(hook && hook.state === 'stopped' && hook.at > Math.max(rec.lastActivityAt, tm) + 3000)) state = 'seen';
+    } else if (rec.lastFocusedAt > since + 1000) {
+      state = 'seen';
+    }
+  }
   return { state: state || 'idle', since: since || now, detail };
+}
+
+function slotsFile(name, providerId) {
+  const safeHost = name.replace(/[^\w.-]/g, '_');
+  if (providerId === 'claude') {
+    return path.join(DECK_DIR, name === 'local' ? 'slots.json' : `slots-${safeHost}.json`);
+  }
+  const safeProv = String(providerId || 'claude').replace(/[^\w.-]/g, '_');
+  return path.join(DECK_DIR, name === 'local' ? `slots-${safeProv}.json` : `slots-${safeProv}-${safeHost}.json`);
 }
 
 class Store {
   // name: 'local' or a remote host. fetch: () => snapshot object or a Promise of one.
-  constructor(log, name = 'local', fetch = () => snapshot()) {
+  // providerId: 'claude' | 'codex' (each provider keeps its own sticky slot layout).
+  constructor(log, name = 'local', fetch = null, providerId = 'claude') {
     this.log = log;
     this.name = name;
-    this.fetch = fetch;
-    this.file = path.join(DECK_DIR, name === 'local' ? 'slots.json' : `slots-${name.replace(/[^\w.-]/g, '_')}.json`);
+    this.providerId = providerId;
+    this.fetch = fetch || (() => snapshot(loadConfig(), this.providerId));
+    this.file = slotsFile(name, providerId);
     this.cfg = loadConfig();
     this.slots = new Array(this.cfg.slotCount).fill(null); // slot -> session key
     this.hidden = {}; // key -> lastActivity at hide time
@@ -239,7 +169,7 @@ class Store {
       snap = await this.fetch();
       this.online = true;
     } catch (e) {
-      if (this.online) this.log(`${this.name}: snapshot failed: ${e.message}`);
+      if (this.online) this.log(`${this.providerId}:${this.name}: snapshot failed: ${e.message}`);
       this.online = false;
       return;
     }
@@ -250,10 +180,25 @@ class Store {
     const now = snap.now;
     this.clockSkew = Date.now() - now; // remote PC clock vs ours, for "5m ago" labels
     const since = now - this.cfg.windowHours * 3600 * 1000;
-    const recs = snap.records;
-    const hooks = new Map(snap.hooks.map(h => [h.key, h]));
+    const recs = snap.records || [];
+    const hookList = snap.hooks || [];
+    const hooks = new Map(hookList.map(h => [h.key, h]));
+    // Secondary lookup by cliSessionId and normalized transcript path (for providers whose hook joins by either).
+    const hookBySession = new Map();
+    const hookByTranscript = new Map();
+    for (const h of hookList) {
+      if (h.cliSessionId) {
+        const prev = hookBySession.get(h.cliSessionId);
+        if (!prev || h.at > prev.at) hookBySession.set(h.cliSessionId, h);
+      }
+      if (h.transcriptPath) {
+        const tp = cleanPath(h.transcriptPath).toLowerCase();
+        const prev = hookByTranscript.get(tp);
+        if (!prev || h.at > prev.at) hookByTranscript.set(tp, h);
+      }
+    }
     const byId = new Map(recs.map(r => [r.id, r]));
-    const byCli = new Map(recs.map(r => [r.cliSessionId, r]));
+    const byCli = new Map(recs.filter(r => r.cliSessionId).map(r => [r.cliSessionId, r]));
     const all = new Map();
 
     // Projects for the Project key: most recently active first.
@@ -264,36 +209,46 @@ class Store {
       const p = proj.get(k);
       if (!p || r.lastActivityAt > p.lastActivity) proj.set(k, { root: r.root, name: base(r.root), lastActivity: r.lastActivityAt });
     }
-    for (const h of hooks.values()) {
-      const root = projectRoot(h.cwd);
-      if (!root || byId.has(h.key)) continue;
-      const k = base(root).toLowerCase();
-      const p = proj.get(k);
-      if (!p || h.at > p.lastActivity) proj.set(k, { root, name: base(root), lastActivity: h.at });
+    if (!snap.desktopOnly) {
+      for (const h of hooks.values()) {
+        const root = projectRoot(h.cwd);
+        if (!root || byId.has(h.key)) continue;
+        const k = base(root).toLowerCase();
+        const p = proj.get(k);
+        if (!p || h.at > p.lastActivity) proj.set(k, { root, name: base(root), lastActivity: h.at });
+      }
     }
     this.projects = [...proj.values()].sort((a, b) => b.lastActivity - a.lastActivity).slice(0, this.cfg.projectCount);
 
     for (const r of recs) {
-      if (r.archived || r.lastActivityAt < since && !(hooks.get(r.id) && hooks.get(r.id).at >= since)) continue;
-      const hook = hooks.get(r.id) || null;
+      const hook = hooks.get(r.id)
+        || hookBySession.get(r.id)
+        || (r.cliSessionId && hookBySession.get(r.cliSessionId))
+        || (r.transcriptPath && hookByTranscript.get(cleanPath(r.transcriptPath).toLowerCase()))
+        || null;
+      if (r.archived || r.lastActivityAt < since && !(hook && hook.at >= since)) continue;
       if (hook && hook.state === 'ended') continue;
       const res = resolve(r, hook, this.cfg, now);
       all.set(r.id, {
         key: r.id, hostId: r.id, title: r.title || (hook && hook.firstPrompt) || base(r.cwd) || 'Session',
-        project: base(r.root || r.cwd), root: r.root, effort: r.effort, model: r.model, lastActivity: Math.max(r.lastActivityAt, hook ? hook.at : 0),
+        project: base(r.root || r.cwd), root: r.root, effort: r.effort,
+        model: (hook && hook.model && hook.at >= r.lastActivityAt) ? hook.model : (r.model || (hook && hook.model) || ''),
+        lastActivity: Math.max(r.lastActivityAt, hook ? hook.at : 0),
         lastFocusedAt: r.lastFocusedAt, ...res,
       });
     }
     // CLI sessions (terminal) and desktop sessions whose record we have not seen yet.
-    for (const [key, h] of hooks) {
-      if (all.has(key) || byId.has(key) || h.state === 'ended' || h.at < since) continue;
-      if (h.cliSessionId && byCli.has(h.cliSessionId)) continue;
-      const res = resolve(null, h, this.cfg, now);
-      const root = projectRoot(h.cwd);
-      all.set(key, {
-        key, hostId: h.hostSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
-        project: base(root), root, effort: '', lastActivity: h.at, lastFocusedAt: 0, ...res,
-      });
+    if (!snap.desktopOnly) {
+      for (const [key, h] of hooks) {
+        if (all.has(key) || byId.has(key) || h.state === 'ended' || h.at < since) continue;
+        if (h.cliSessionId && (byCli.has(h.cliSessionId) || byId.has(h.cliSessionId))) continue;
+        const res = resolve(null, h, this.cfg, now);
+        const root = projectRoot(h.cwd);
+        all.set(key, {
+          key, hostId: h.hostSessionId || '', title: h.firstPrompt || base(h.cwd) || 'CLI session',
+          project: base(root), root, effort: '', model: h.model || '', lastActivity: h.at, lastFocusedAt: 0, ...res,
+        });
+      }
     }
     // Hidden sessions come back when they do something new.
     for (const [key, at] of Object.entries(this.hidden)) {
@@ -333,9 +288,11 @@ class Store {
     this.overflow = [...sessions.keys()].filter(k => !placed.has(k)).length;
     if (changed) this.save();
 
-    // The session open in the app is the one focused most recently.
-    let best = null;
-    for (const r of recs) if (!r.archived && (!best || r.lastFocusedAt > best.lastFocusedAt)) best = r;
+    // The session open in the app: explicit `focused` flag wins, else the one focused most recently.
+    let best = recs.find(r => !r.archived && r.focused) || null;
+    if (!best) {
+      for (const r of recs) if (!r.archived && (!best || r.lastFocusedAt > best.lastFocusedAt)) best = r;
+    }
     this.focused = best;
   }
 
@@ -388,4 +345,21 @@ class Store {
   }
 }
 
-module.exports = { Store, snapshot, diagnose, loadConfig, DECK_DIR, STATE_DIR, CONFIG_FILE };
+// Backward-compatible wrappers: delegate to the provider registry lazily to avoid circular requires.
+function snapshot(cfg = loadConfig(), providerId = 'claude') {
+  const { getProvider } = require('./providers');
+  return getProvider(providerId).snapshot(cfg);
+}
+
+function diagnose(providerId) {
+  const { getProvider, listProviders } = require('./providers');
+  if (providerId) return getProvider(providerId).diagnose();
+  const out = {};
+  for (const p of listProviders()) out[p.id] = p.diagnose();
+  return out;
+}
+
+module.exports = {
+  Store, snapshot, diagnose, loadConfig, readJson, cleanPath, projectRoot, base, sameProject,
+  APPDATA, LOCAL, DECK_DIR, STATE_DIR, CONFIG_FILE, DAY,
+};

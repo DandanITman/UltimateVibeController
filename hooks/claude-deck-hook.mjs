@@ -59,6 +59,7 @@ try {
     // Async hooks can finish out of order. Keep the newest event.
     if (!(prev.at > now)) {
       const out = {
+        agent: 'claude',
         key,
         hostSessionId: key.startsWith('local_') ? key : '',
         cliSessionId: ev.session_id,

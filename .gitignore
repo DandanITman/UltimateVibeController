@@ -7,7 +7,7 @@ start-hidden.vbs
 # and project names. The --demo build is safe, but these two filenames are reused for
 # both, so neither is safe to publish.
 deck-preview.html
-deck-preview-demo.html
+deck-preview-*.html
 
 # Your own pad's settings, carried over from the vendor app. Contains the device serial
 # number and absolute paths under your Windows user folder.

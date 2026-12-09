@@ -1,8 +1,8 @@
 {
   "name": "vibe-controller",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Claude Deck for the VSD N1 stream controller, over raw USB HID. No vendor software.",
+  "description": "Claude Code, Codex Desktop, and Antigravity control deck for the VSD N1 stream controller, over raw USB HID. No vendor software.",
   "main": "src/main.js",
   "scripts": {
     "start": "node src/main.js",

@@ -1,13 +1,15 @@
-// Vibe Controller: a Claude Code control deck on the VSD N1, straight over USB HID.
+// Vibe Controller: a Claude Code & Codex Desktop control deck on the VSD N1, straight over USB HID.
 // No VSD Craft, no plugin host. Run with `npm start`.
 //
 // The pieces:
-//   device.js    opens the pad, writes key images, turns input reports into events
-//   protocol.js  the byte layouts (the only file that cares about the wire format)
-//   keymap.js    which physical key does what
-//   store.js     builds the session list from the Claude hook state + desktop records
-//   render.js    draws each key face and rasterises it
-//   sendkeys.ps1 focuses Claude and sends keystrokes (sendkeys-mac.js on macOS)
+//   device.js       opens the pad, writes key images, turns input reports into events
+//   protocol.js     the byte layouts (the only file that cares about the wire format)
+//   keymap.js       which physical key does what
+//   platform.js     OS paths and fonts (Windows and macOS)
+//   providers/      session readers, deep links, models, keystroke maps per app
+//   store.js        builds the session list from a provider's snapshot (sticky slots, projects)
+//   render.js       draws each key face and rasterises it
+//   sendkeys.ps1    detects front app, focuses the target app, and sends keystrokes (sendkeys-mac.js on macOS)
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -17,6 +19,7 @@ const R = require('./render');
 const KM = require('./keymap');
 const { Deck, isPresent } = require('./device');
 const { Store, loadConfig, DECK_DIR } = require('./store');
+const { getProvider, listProviders, matchProvider } = require('./providers');
 
 let protocol = null;
 try { protocol = require('./protocol'); } catch (e) { protocol = null; }
@@ -53,7 +56,7 @@ if (!claimLock()) process.exit(0);
 
 // ---------- key sender (one long-lived helper: PowerShell on Windows, Node + osascript on macOS) ----------
 let helper = null;
-let fgInfo = { proc: '', title: '' };
+let fgInfo = { proc: '', title: '', path: '' };
 function sender() {
   if (helper && !helper.killed && helper.exitCode === null) return helper;
   helper = process.platform === 'darwin'
@@ -66,8 +69,12 @@ function sender() {
     while ((i = buf.indexOf('\n')) !== -1) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line.startsWith('fg ')) { try { fgInfo = JSON.parse(line.slice(3)); } catch {} }
-      else if (line && !line.startsWith('ok ')) log(`helper: ${line}`);
+      if (line.startsWith('fg ')) {
+        try { fgInfo = JSON.parse(line.slice(3)); } catch {}
+        checkActiveTarget();
+      } else if (line && !line.startsWith('ok ')) {
+        log(`helper: ${line}`);
+      }
     }
   });
   helper.stderr.on('data', d => log(`helper err: ${String(d).trim()}`));
@@ -78,7 +85,7 @@ function sendLocal(cmd) {
   try { sender().stdin.write(JSON.stringify(cmd) + '\n'); } catch (e) { log(`send failed: ${e.message}`); }
 }
 
-// ---------- remote PCs (unchanged from the old deck) ----------
+// ---------- remote PCs & per-provider stores ----------
 function request(remote, method, urlPath, body) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlPath, remote.url);
@@ -101,46 +108,74 @@ function request(remote, method, urlPath, body) {
   });
 }
 
-const stores = new Map([['local', new Store(log, 'local')]]);
+const stores = new Map(); // `${providerId}:${host}` -> Store
 let remotes = {};
 function syncRemotes() {
   remotes = loadConfig().remotes || {};
-  for (const [host, r] of Object.entries(remotes)) {
-    if (!stores.has(host)) stores.set(host, new Store(log, host, () => request(remotes[host] || r, 'GET', '/snapshot')));
-  }
 }
 syncRemotes();
 
-let mode = 'auto'; // 'auto' | 'local' | a remote host name
+function getStore(pid, host) {
+  const key = `${pid}:${host}`;
+  let st = stores.get(key);
+  if (st) return st;
+  if (host === 'local') {
+    st = new Store(log, 'local', null, pid);
+  } else {
+    const urlPath = pid === 'claude' ? '/snapshot' : `/snapshot?provider=${encodeURIComponent(pid)}`;
+    st = new Store(log, host, () => {
+      const r = remotes[host];
+      return r ? request(r, 'GET', urlPath) : Promise.reject(new Error('remote removed'));
+    }, pid);
+  }
+  stores.set(key, st);
+  return st;
+}
+
+// Target selection:
+// - `mode` is 'auto' (follow front app + RDP), a provider id ('claude', 'codex', 'antigravity')
+//   to lock that local app, or a remote host name (lock that remote PC, following front app).
+// - When none of the supported apps is in front, `lastProvider` stays sticky on the last one used.
+let mode = 'auto';
+let lastProvider = 'claude';
+
+const providerIds = () => listProviders().map(p => p.id);
+const isProviderMode = m => providerIds().includes(m);
+
 function remoteFor(title) {
   const host = String(title || '').split(' - ')[0].trim().toLowerCase();
   return Object.keys(remotes).find(h => h.toLowerCase() === host) || null;
 }
-function activeName() {
-  if (mode !== 'auto') return stores.has(mode) ? mode : 'local';
+
+function activeProviderId() {
+  if (isProviderMode(mode)) return mode;
+  return lastProvider;
+}
+
+function activeHost() {
+  if (isProviderMode(mode)) return 'local';
+  if (mode !== 'auto') return remotes[mode] ? mode : 'local';
   if (/^(mstsc|msrdc)$/i.test(fgInfo.proc || '')) return remoteFor(fgInfo.title) || 'local';
   return 'local';
 }
-const active = () => stores.get(activeName());
 
-function exec(cmd) {
-  const name = activeName();
-  if (name === 'local') return sendLocal(cmd);
-  request(remotes[name], 'POST', '/cmd', cmd).catch(e => log(`remote ${name} cmd failed: ${e.message}`));
+const activeProvider = () => getProvider(activeProviderId());
+const active = () => getStore(activeProviderId(), activeHost());
+const targetKey = () => `${activeProviderId()}:${activeHost()}`;
+
+function exec(cmd, pid = activeProviderId(), host = activeHost()) {
+  const payload = { ...cmd, target: pid };
+  if (host === 'local') return sendLocal(payload);
+  const r = remotes[host];
+  if (!r) return;
+  request(r, 'POST', '/cmd', payload).catch(e => log(`remote ${host} cmd failed: ${e.message}`));
 }
-// Claude's shortcuts, as SendKeys strings (^ Ctrl, + Shift, % Alt/Option, # Cmd on macOS).
-// The Mac app does not answer to the Windows ones.
-const SHORTCUTS = process.platform === 'darwin'
-  // From the Mac app's own code (Claude.app 7.37): Cmd+Enter allows once, Cmd+. denies, Cmd+D
-  // toggles dictation. Claude swallows the first Cmd+Enter when you have not typed in it since
-  // the card appeared, so approve presses twice, 450 ms apart. Cmd+Enter does nothing while
-  // the message box holds a draft.
-  ? { approve: '#{ENTER}{WAIT 450}#{ENTER}', reject: '#.', stop: '{ESC}', clear: '#a{BACKSPACE}', dictate: '#d' }
-  : { approve: '^{ENTER}', reject: '{ESC}', stop: '{ESC}', clear: '^a{BACKSPACE}', dictate: '^d' };
-const shortcut = name => SHORTCUTS[name];
-const openUrl = url => exec({ op: 'open', url });
-const keys = k => exec({ op: 'keys', keys: k });
-const type = (text, enter = true) => exec({ op: 'type', text, enter });
+
+function runAction(cmds, pid = activeProviderId(), host = activeHost()) {
+  for (const c of cmds) exec(c, pid, host);
+}
+
+const openUrl = (url, pid = activeProviderId(), host = activeHost()) => exec({ op: 'open', url }, pid, host);
 
 // ---------- deck state ----------
 let deck = null;
@@ -155,36 +190,56 @@ let effortPickAt = 0;
 let effortTimer = null;
 
 // The real model comes from the open session's own record, the same place as effort.
-// Reading ~/.claude/settings.json instead was wrong: that is only the global default, so
-// the key showed "sonnet" while the session was actually on Opus.
 let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
-let listening = false;  // is dictation running? Claude will not tell us, so we track it
+const listeningByProvider = {}; // dictation state per app
 
+const isListening = () => !!listeningByProvider[activeProviderId()];
 const sessionModel = () => (active().focused && active().focused.model) || '';
 
 function shownModel() {
+  const prov = activeProvider();
+  const cur = sessionModel();
   // Our own pick wins briefly so the key reacts the instant you press it.
   if (modelPick) {
-    if (R.modelFamily(sessionModel()) === modelPick || Date.now() - modelPickAt > 8000) modelPick = null;
+    const caughtUp = cur && (
+      cur.toLowerCase() === modelPick.toLowerCase()
+      || (prov.id === 'claude' && prov.modelFamily(cur) === modelPick)
+    );
+    if (caughtUp || Date.now() - modelPickAt > 8000) modelPick = null;
     else return modelPick;
   }
-  return sessionModel();
+  return cur;
 }
 
-const currentEffort = () => (active().focused && active().focused.effort) || 'high';
+function currentEffort() {
+  const prov = activeProvider();
+  return (active().focused && active().focused.effort) || prov.defaultEffort || 'high';
+}
 
 function sourceInfo() {
-  const name = activeName();
-  return { label: name === 'local' ? 'THIS PC' : name, remote: name !== 'local', forced: mode !== 'auto', online: stores.get(name).online };
+  const host = activeHost();
+  const prov = activeProvider();
+  const st = active();
+  return {
+    label: host === 'local' ? 'THIS PC' : host,
+    remote: host !== 'local',
+    forced: mode !== 'auto' && !isProviderMode(mode),
+    online: st.online,
+    providerLabel: prov.label,
+    providerAccent: prov.accent,
+    providerForced: isProviderMode(mode),
+  };
 }
 
 // ---------- drawing ----------
 function faceFor(k) {
   const st = active();
+  const prov = activeProvider();
+  const host = activeHost();
   switch (k.action) {
     case 'slot': {
-      if (!st.online) return R.offlineFace(activeName());
+      if (!st.online) return R.offlineFace(host);
       return R.slotFace(st.slot(k.slot + page * KM.slotsPerPage), tick);
     }
     case 'new': return R.commandFace('new', 'New');
@@ -194,9 +249,8 @@ function faceFor(k) {
     case 'plan': return R.commandFace('plan', 'Plan');
     case 'voice': return R.commandFace('voice', 'Voice');
     case 'stop': return R.commandFace('stop', 'Stop');
-    // The knob has its own screen on the top strip now, so this key is just the model.
-    case 'model': return R.modelFace(shownModel(), !!modelPick);
-    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick);
+    case 'model': return R.modelFace(shownModel(), !!modelPick, prov);
+    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick, prov.effortsFor(sessionModel()), prov.accent);
     case 'next': {
       const list = st.needsMe();
       const err = list.some(s => s.state === 'error');
@@ -224,9 +278,17 @@ function flashOverlay(svg, kind) {
 }
 
 function stripFaceFor(action) {
-  if (action === 'effort') return R.stripFace('effort', { level: effortPick || currentEffort(), pending: !!effortPick });
-  if (action === 'voice') return R.stripFace('voice', { listening, tick });
-  return R.stripFace(action);
+  const prov = activeProvider();
+  if (action === 'effort') {
+    return R.stripFace('effort', {
+      level: effortPick || currentEffort(),
+      pending: !!effortPick,
+      efforts: prov.effortsFor(sessionModel()),
+      providerAccent: prov.accent,
+    });
+  }
+  if (action === 'voice') return R.stripFace('voice', { listening: isListening(), tick, providerAccent: prov.accent });
+  return R.stripFace(action, { providerAccent: prov.accent });
 }
 
 // The three small screens above the grid: the two round buttons and the knob.
@@ -286,39 +348,50 @@ const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }
 
 // ---------- actions ----------
 function jump(s, i) {
-  if (!s || !s.hostId) { if (s) log(`no desktop id for ${s.key}`); return showAlert(i); }
-  openUrl(`claude://code/continue?session=${encodeURIComponent(s.hostId)}`);
+  const prov = activeProvider();
+  const cmds = prov.actions.jump
+    ? prov.actions.jump(s)
+    : (prov.jumpUrl(s) ? [{ op: 'open', url: prov.jumpUrl(s) }] : null);
+  if (!cmds) { if (s) log(`no desktop id for ${s.key}`); return showAlert(i); }
+  runAction(cmds);
   showOk(i);
 }
 
 function applyEffort(i) {
   clearTimeout(effortTimer);
+  const prov = activeProvider();
   const level = effortPick || currentEffort();
   effortPick = null;
-  type(`/effort ${level}`);
-  log(`effort -> ${level} on ${activeName()}`);
+  runAction(prov.actions.applyEffort(level));
+  log(`effort -> ${level} on ${targetKey()}`);
   if (i !== undefined) showOk(i);
   setTimeout(refreshAndDraw, 1500);
 }
 
 function applyModel(next, i) {
+  const prov = activeProvider();
   modelPick = next;
   modelPickAt = Date.now();
-  type(`/model ${next}`);
-  log(`model -> ${next} on ${activeName()}`);
+  runAction(prov.actions.applyModel(next));
+  log(`model -> ${next} on ${targetKey()}`);
   showOk(i);
   setTimeout(refreshAndDraw, 2000);
 }
 
 function cycleMode() {
-  const order = ['auto', 'local', ...Object.keys(remotes)];
+  const order = ['auto', ...providerIds(), ...Object.keys(remotes)];
   mode = order[(order.indexOf(mode) + 1) % order.length];
-  log(`source mode -> ${mode}`);
+  if (isProviderMode(mode)) lastProvider = mode;
+  log(`source mode -> ${mode} (target ${targetKey()})`);
+  checkActiveTarget();
 }
 
 function onPress(k, heldMs) {
   const long = heldMs > KM.HOLD_MS;
   const st = active();
+  const prov = activeProvider();
+  const pid = prov.id;
+  const host = activeHost();
   const i = k.index;
   switch (k.action) {
     case 'slot': {
@@ -328,42 +401,54 @@ function onPress(k, heldMs) {
       break;
     }
     case 'new': {
-      const folder = st.projectFolder();
-      openUrl(folder ? `claude://code/new?folder=${encodeURIComponent(folder)}` : 'claude://code/new');
+      const cmds = prov.actions.newSession
+        ? prov.actions.newSession(st.projectFolder(), st.projectName())
+        : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
+      runAction(cmds);
       showOk(i);
       break;
     }
-    case 'approve': keys(shortcut('approve')); showOk(i); break;
-    case 'reject': keys(shortcut(long ? 'clear' : 'reject')); showOk(i); break;
-    case 'stop': keys(shortcut('stop')); showOk(i); break;
+    case 'approve': runAction(prov.actions.approve()); showOk(i); break;
+    case 'reject': runAction(prov.actions.reject(long)); showOk(i); break;
+    case 'stop': runAction(prov.actions.stop()); showOk(i); break;
     // Press once to start talking. Press again to send, or hold to send with extra time
-    // for a long prompt's text to finish landing. The deck tracks whether dictation is
-    // running, because Claude does not tell us.
+    // for a long prompt's text to finish landing.
     case 'voice': {
-      if (!listening) {
-        keys(shortcut('dictate'));        // starts dictation
-        listening = true;
-        log('voice listening');
+      if (!listeningByProvider[pid]) {
+        runAction(prov.actions.voiceToggle(), pid, host);
+        listeningByProvider[pid] = true;
+        log(`voice listening (${pid})`);
       } else {
-        keys(shortcut('dictate'));        // stop dictating
-        listening = false;
+        runAction(prov.actions.voiceToggle(), pid, host);
+        listeningByProvider[pid] = false;
         const cfg = loadConfig();
-        // Holding buys more time before Enter, for when the transcript is still catching up.
         const wait = long
           ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
           : Number(cfg.voiceSendMs ?? 1000);
-        setTimeout(() => keys('{ENTER}'), wait);
-        log(`voice sent, Enter in ${wait}ms${long ? ' (held)' : ''}`);
+        setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
+        log(`voice sent (${pid}), Enter in ${wait}ms${long ? ' (held)' : ''}`);
       }
       showOk(i);
       draw();
       break;
     }
-    case 'ship': type('push'); showOk(i); break;
-    case 'plan': type(long ? '/code-review' : '/plan'); showOk(i); break;
+    case 'ship': runAction(prov.actions.ship()); showOk(i); break;
+    case 'plan': runAction(prov.actions.plan(long)); showOk(i); break;
     case 'model': {
-      const cur = R.MODELS.indexOf(R.modelFamily(shownModel()));
-      applyModel(long ? 'opus' : R.MODELS[(cur + 1) % R.MODELS.length], i);
+      if (prov.modelPickerOnly && prov.actions.openModelSelector) {
+        runAction(prov.actions.openModelSelector());
+        log(`open model selector on ${targetKey()}`);
+        showOk(i);
+        break;
+      }
+      const models = prov.modelsList(loadConfig());
+      if (!models.length) { showAlert(i); break; }
+      const curModel = shownModel();
+      let cur = models.findIndex(m => String(m).toLowerCase() === String(curModel).toLowerCase());
+      if (cur === -1) cur = models.findIndex(m => prov.modelFamily(m) === prov.modelFamily(curModel));
+      const def = typeof prov.defaultModel === 'function' ? prov.defaultModel() : prov.defaultModel;
+      const next = long ? (def || models[0]) : models[(cur + 1) % models.length];
+      applyModel(next, i);
       break;
     }
     case 'next': {
@@ -378,11 +463,18 @@ function onPress(k, heldMs) {
     case 'project':
       if (long) st.clearProject(); else st.cycleProject();
       page = 0;
-      log(`project -> ${st.projectName() || 'all'} on ${activeName()}`);
+      log(`project -> ${st.projectName() || 'all'} on ${targetKey()}`);
       repaintAll();
       break;
     case 'effort':
-      if (effortPick) applyEffort(i); else showOk(i);
+      if (prov.modelPickerOnly && prov.actions.openModelSelector) {
+        runAction(prov.actions.openModelSelector());
+        showOk(i);
+      } else if (effortPick) {
+        applyEffort(i);
+      } else {
+        showOk(i);
+      }
       break;
     default: break;
   }
@@ -390,14 +482,37 @@ function onPress(k, heldMs) {
 }
 
 function onKnob(delta) {
-  const cur = R.EFFORTS.indexOf(effortPick || currentEffort());
-  const next = Math.max(0, Math.min(R.EFFORTS.length - 1, (cur === -1 ? 2 : cur) + Math.sign(delta)));
-  effortPick = R.EFFORTS[next] === currentEffort() ? null : R.EFFORTS[next];
+  const prov = activeProvider();
+  if (prov.modelPickerOnly) return;
+  const efforts = prov.effortsFor(sessionModel());
+  const curLevel = effortPick || currentEffort();
+  const cur = efforts.indexOf(curLevel);
+  const fallback = Math.min(2, efforts.length - 1);
+  const next = Math.max(0, Math.min(efforts.length - 1, (cur === -1 ? fallback : cur) + Math.sign(delta)));
+  effortPick = efforts[next] === currentEffort() ? null : efforts[next];
   effortPickAt = Date.now();
   clearTimeout(effortTimer);
   const ms = Number(loadConfig().effortApplyMs ?? 2000);
   if (effortPick && ms > 0) effortTimer = setTimeout(() => { if (effortPick) applyEffort(); }, ms);
   draw();
+}
+
+// ---------- foreground-driven switching ----------
+let lastTarget = targetKey();
+function checkActiveTarget() {
+  const matched = matchProvider(fgInfo);
+  if (matched) lastProvider = matched;
+  const now = targetKey();
+  if (now !== lastTarget) {
+    log(`deck target -> ${now} (${fgInfo.proc}: ${fgInfo.title})`);
+    lastTarget = now;
+    page = 0;
+    effortPick = null;
+    clearTimeout(effortTimer);
+    modelPick = null;
+    repaintAll();
+    refreshAndDraw();
+  }
 }
 
 // ---------- connect, and reconnect when the pad comes back ----------
@@ -412,11 +527,19 @@ function wire(d) {
       : KM.keys[index];
     if (!k) { log(`press on unmapped key ${id}`); return; }
     const where = kind === 'round' ? `round ${index + 1}` : `key ${index + 1} (r${k.row + 1}c${k.col + 1})`;
-    log(`press ${where} -> ${k.action}${k.slot !== null ? ` #${k.slot + 1}` : ''}${held > KM.HOLD_MS ? ' HOLD' : ''} ${held}ms`);
+    log(`press ${where} -> ${k.action}${k.slot !== null ? ` #${k.slot + 1}` : ''}${held > KM.HOLD_MS ? ' HOLD' : ''} ${held}ms [${targetKey()}]`);
     onPress(k, held);
   });
   d.on('knob', onKnob);
-  d.on('knobPress', () => { if (effortPick) applyEffort(); });
+  d.on('knobPress', () => {
+    const prov = activeProvider();
+    if (prov.modelPickerOnly && prov.actions.openModelSelector) {
+      runAction(prov.actions.openModelSelector());
+      log(`open model selector (knob) on ${targetKey()}`);
+    } else if (effortPick) {
+      applyEffort();
+    }
+  });
   d.on('disconnected', () => {
     log('pad disconnected; waiting for it to come back');
     try { d.close(); } catch {}
@@ -439,6 +562,7 @@ async function connect() {
     await d.open();          // sends MOD software mode, then wakes and clears the pad
     deck = d;
     R.setKeySize(d.keyPx);   // brightness and the first clear happen inside open()
+    sendLocal({ op: 'fg' });
     repaintAll();
     refreshAndDraw();
     log(`deck ready: ${d.keyCount} keys at ${d.keyPx}px, slots ${protocol.slotScheme}${protocol.learned ? ', learned input map' : ''}`);
@@ -449,18 +573,9 @@ async function connect() {
 }
 
 // ---------- loops ----------
-// Remote Desktop in front switches the deck to that PC.
-let lastActive = 'local';
+// Front app switches the deck between Claude and Codex; Remote Desktop switches to that PC.
 setInterval(() => {
   sendLocal({ op: 'fg' });
-  const now = activeName();
-  if (now !== lastActive) {
-    log(`deck source -> ${now} (${fgInfo.proc}: ${fgInfo.title})`);
-    lastActive = now;
-    page = 0;
-    repaintAll();
-    refreshAndDraw();
-  }
 }, 700);
 
 // Animation (working dots, blinking knob pick) and data refresh.
