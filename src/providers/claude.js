@@ -147,7 +147,8 @@ function diagnose() {
 function matchesWindow(fg) {
   if (!fg || !fg.proc) return false;
   if (!/^claude$/i.test(fg.proc)) return false;
-  return !fg.path || /AnthropicClaude/i.test(fg.path);
+  // Windows reports the install folder (AnthropicClaude), macOS the app bundle.
+  return !fg.path || /AnthropicClaude|\/Claude\.app$/i.test(fg.path);
 }
 
 module.exports = {

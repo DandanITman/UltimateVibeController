@@ -374,6 +374,8 @@ function matchesWindow(fg) {
   if (!fg) return false;
   const p = String(fg.path || '');
   const proc = String(fg.proc || '');
+  // macOS: match the bundle id, because the Codex desktop app now ships as ChatGPT.app.
+  if (fg.bundle === 'com.openai.codex') return true;
   if (/OpenAI\.Codex/i.test(p)) return true;
   if (/^codex$/i.test(proc)) return true;
   return false;
