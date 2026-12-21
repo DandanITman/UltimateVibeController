@@ -153,15 +153,17 @@ async function handle(cmd) {
   }
   switch (cmd.op) {
     case 'open': {
-      // mustLaunch: part of a batch that only goes on if the app is really running now.
-      if (cmd.mustLaunch && !(await ensureRunning(cmd.target, false))) return `err ${cmd.target || 'claude'} is not running`;
       const failed = await new Promise(r => execFile('open', [cmd.url], err => r(!!err)));
       if (failed) return `err could not open ${cmd.url}`;
       await osascript(['delay 0.4', ...focusLines(cmd.target)]);
       return 'ok open';
     }
-    case 'focus':
-      return `ok focus ${!(await osascript(focusLines(cmd.target))).startsWith('err')}`;
+    case 'focus': {
+      const focused = !(await osascript(focusLines(cmd.target))).startsWith('err');
+      // A launch that is waited on must end with the app in front.
+      if (cmd.launch && cmd.id && !focused) return `err could not bring ${cmd.target || 'claude'} to the front`;
+      return `ok focus ${focused}`;
+    }
     case 'fg':
       // Only used on Windows, to follow front apps and Remote Desktop windows.
       return 'fg {"proc":"","title":"","path":""}';

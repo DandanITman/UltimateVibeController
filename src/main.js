@@ -256,7 +256,7 @@ const sessionModel = () => (active().focused && active().focused.model) || '';
 
 function shownModel() {
   const prov = activeProvider();
-  if (appClosed()) return (picks[prov.id] || {}).model || sessionModel();
+  if (picksHeld(prov)) return (picks[prov.id] || {}).model || sessionModel();
   const cur = sessionModel();
   // Our own pick wins briefly so the key reacts the instant you press it.
   if (modelPick) {
@@ -272,7 +272,7 @@ function shownModel() {
 
 function currentEffort() {
   const prov = activeProvider();
-  if (appClosed() && (picks[prov.id] || {}).effort) return picks[prov.id].effort;
+  if (picksHeld(prov) && (picks[prov.id] || {}).effort) return picks[prov.id].effort;
   return (active().focused && active().focused.effort) || prov.defaultEffort || 'high';
 }
 
@@ -308,8 +308,8 @@ function faceFor(k) {
     case 'plan': return R.commandFace('plan', 'Plan');
     case 'voice': return R.commandFace('voice', 'Voice');
     case 'stop': return R.commandFace('stop', 'Stop');
-    case 'model': return R.modelFace(shownModel(), appClosed() ? 'next' : !!modelPick, prov);
-    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick, prov.effortsFor(appClosed() ? shownModel() : sessionModel()), prov.accent);
+    case 'model': return R.modelFace(shownModel(), picksHeld(prov) ? heldLabel(prov) : !!modelPick, prov);
+    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick, prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel()), prov.accent);
     case 'next': {
       const list = st.needsMe();
       const err = list.some(s => s.state === 'error');
@@ -341,8 +341,8 @@ function stripFaceFor(action) {
   if (action === 'effort') {
     return R.stripFace('effort', {
       level: effortPick || currentEffort(),
-      pending: !!effortPick || appClosed(),
-      efforts: prov.effortsFor(appClosed() ? shownModel() : sessionModel()),
+      pending: !!effortPick || picksHeld(prov),
+      efforts: prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel()),
       providerAccent: prov.accent,
     });
   }
@@ -419,7 +419,7 @@ function startWithPicks(prov, st, voice) {
   // A knob turn not yet applied counts as the pick.
   if (effortPick) {
     clearTimeout(effortTimer);
-    setPick(pid, 'effort', effortPick);
+    if (picksHeld(prov)) setPick(pid, 'effort', effortPick);
     effortPick = null;
   }
   const open = prov.actions.newSession
@@ -427,37 +427,44 @@ function startWithPicks(prov, st, voice) {
     : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
   launching.add(pid);
   if (voice) opening.add(pid);
+  staleFocus[pid] = st.focused ? st.focused.key : null;
   const finish = (ok, why) => {
     launching.delete(pid);
     opening.delete(pid);
     if (voice) listeningByProvider[pid] = ok;
+    if (!ok) delete staleFocus[pid];
     log(`${voice ? 'voice' : 'new'} on closed ${pid}: ${ok ? 'ready' : `failed (${why})`}`);
     draw();
   };
-  // First open the app and the new session; only once that worked, type into it. The picks are
-  // read then, so one made while the app was opening is the one applied.
-  const opened = onDone(ok => {
-    if (!ok) return finish(false, 'could not open the app or the new session');
+  // Typing into the new session: each command focuses the app again on its own, so keys that
+  // follow a wait cannot land in another app. The picks are read only now, so one made while the
+  // app was opening is the one applied.
+  const type = () => {
     const p = picks[pid] || {};
-    const steps = [{ wait: 1500 }];
-    const add = cmds => {
-      for (const c of cmds) {
-        if (c.op === 'type') steps.push({ type: c.text, enter: !!c.enter }, { wait: 700 });
-        else if (c.op === 'keys') steps.push({ keys: c.keys }, { wait: 300 });
-      }
-    };
+    const cmds = [];
+    const pause = ms => cmds.push({ op: 'seq', steps: [{ wait: ms }] });
+    pause(1500);
     if (prov.picksOnNewSession) {
-      if (p.model) add(prov.actions.applyModel(p.model));
-      if (p.effort) add(prov.actions.applyEffort(p.effort));
+      if (p.model) { cmds.push(...prov.actions.applyModel(p.model)); pause(700); }
+      if (p.effort) { cmds.push(...prov.actions.applyEffort(p.effort)); pause(700); }
       log(`applying to the new ${pid} session: model ${p.model || '-'}, effort ${p.effort || '-'}`);
     }
-    if (voice) add(prov.actions.voiceToggle());
-    const typed = onDone(done => finish(done, 'keys were not sent'));
-    runAction([{ op: 'seq', steps, id: typed }], pid, host);
-  });
-  const cmds = [{ op: 'focus', launch: true }, ...open];
-  cmds[cmds.length - 1] = { ...cmds[cmds.length - 1], id: opened, mustLaunch: true };
-  runAction(cmds, pid, host);
+    if (voice) cmds.push(...prov.actions.voiceToggle());
+    const last = cmds.length - 1;
+    cmds[last] = { ...cmds[last], id: onDone(ok => finish(ok, 'keys were not sent'), 60000) };
+    runAction(cmds, pid, host);
+  };
+  // Stage 1: launch the app and wait for its first window. Stage 2: open the new session.
+  // Each stage goes on only if the one before reported success.
+  const opened = () => {
+    const cmds = open.map(c => ({ ...c }));
+    const last = cmds.length - 1;
+    cmds[last] = { ...cmds[last], id: onDone(ok => (ok ? type() : finish(false, 'could not open the new session')), 30000) };
+    runAction(cmds, pid, host);
+  };
+  // The launch can take up to about 45 s (process, first window, settle), so allow more than that.
+  const launched = onDone(ok => (ok ? opened() : finish(false, 'the app did not open')), 90000);
+  runAction([{ op: 'focus', launch: true, id: launched }], pid, host);
   log(`${voice ? 'voice' : 'new'}: opening ${pid} for a new session`);
 }
 
@@ -474,9 +481,14 @@ function jump(s, i) {
 function applyEffort(i) {
   clearTimeout(effortTimer);
   const prov = activeProvider();
+  if (isListening() && !picksHeld(prov) && effortPick) {
+    // Typing /effort now would land in the message being dictated: wait until it is sent.
+    effortTimer = setTimeout(() => { if (effortPick) applyEffort(); }, 1000);
+    return;
+  }
   const level = effortPick || currentEffort();
   effortPick = null;
-  if (appClosed()) {
+  if (picksHeld(prov)) {
     setPick(prov.id, 'effort', level);
     log(`effort -> ${level} for the next ${prov.id} session (app closed)`);
     if (i !== undefined) showOk(i);
@@ -491,7 +503,13 @@ function applyEffort(i) {
 
 function applyModel(next, i) {
   const prov = activeProvider();
-  if (appClosed()) {
+  if (isListening() && !picksHeld(prov)) {
+    // Typing /model now would land in the message being dictated.
+    log(`model: not changed while dictating on ${targetKey()}`);
+    showAlert(i);
+    return;
+  }
+  if (picksHeld(prov)) {
     setPick(prov.id, 'model', next);
     log(`model -> ${next} for the next ${prov.id} session (app closed)`);
     showOk(i);
@@ -527,12 +545,26 @@ function appClosed(pid = activeProviderId(), host = activeHost()) {
   return host === 'local' && process.platform === 'darwin' && !!runningApps && pid in APP_NAMES
     && (!runningApps.has(pid) || launching.has(pid));
 }
+// Closed and able to keep a pick: apps whose model is set from a picker (Antigravity) are left out.
+function picksHeld(prov = activeProvider()) {
+  return !prov.modelPickerOnly && appClosed(prov.id);
+}
+// What the Model key says under a held pick: applied to the next session, or only kept (the app's
+// own model and effort keys cannot be replayed into a new session yet).
+const heldLabel = (prov = activeProvider()) => (prov.picksOnNewSession ? 'next' : 'saved');
+// The session that was open when the deck opened an app on a new session: until another one is
+// focused, its model and effort are not the new session's, so they must not replace the picks.
+const staleFocus = {};
 // Remember what the open session uses, so it is the starting point next time the app is closed.
 function rememberLastUsed() {
   const pid = activeProviderId();
   if (activeHost() !== 'local' || appClosed(pid)) return;
   const f = active().focused;
   if (!f) return;
+  if (pid in staleFocus) {
+    if (f.key === staleFocus[pid]) return;
+    delete staleFocus[pid];
+  }
   if (f.model) setPick(pid, 'model', f.model);
   if (f.effort) setPick(pid, 'effort', f.effort);
 }
@@ -554,6 +586,7 @@ function onPress(k, heldMs) {
   const i = k.index;
   switch (k.action) {
     case 'slot': {
+      if (launching.has(pid)) { log(`slot: ${pid} is still opening`); showAlert(i); break; }
       const s = st.slot(k.slot + page * KM.slotsPerPage);
       if (long && s) { st.hide(s.key); log(`hide ${s.key}`); showOk(i); break; }
       jump(s, i);
@@ -623,6 +656,7 @@ function onPress(k, heldMs) {
       break;
     }
     case 'next': {
+      if (launching.has(pid)) { log(`next: ${pid} is still opening`); showAlert(i); break; }
       const list = st.needsMe();
       if (list.length) jump(list[0], i); else showOk(i);
       break;
@@ -655,7 +689,7 @@ function onPress(k, heldMs) {
 function onKnob(delta) {
   const prov = activeProvider();
   if (prov.modelPickerOnly) return;
-  const efforts = prov.effortsFor(appClosed() ? shownModel() : sessionModel());
+  const efforts = prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel());
   const curLevel = effortPick || currentEffort();
   const cur = efforts.indexOf(curLevel);
   const fallback = Math.min(2, efforts.length - 1);

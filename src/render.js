@@ -274,7 +274,7 @@ function modelFace(model, pending, provider = null) {
     }
   }
   inner += pending
-    ? `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="${COLORS.input}">${pending === 'next' ? 'NEXT SESSION' : 'SENDING…'}</text>`
+    ? `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="${COLORS.input}">${pending === 'next' ? 'NEXT SESSION' : pending === 'saved' ? 'SAVED' : 'SENDING…'}</text>`
     : `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="600" fill="#5d6068">${pickerOnly ? 'TAP TO PICK' : 'TAP TO CHANGE'}</text>`;
   return frame(inner);
 }
