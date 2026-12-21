@@ -13,12 +13,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const R = require('./render');
 const KM = require('./keymap');
 const { Deck, isPresent } = require('./device');
-const { Store, loadConfig, DECK_DIR } = require('./store');
+const { Store, loadConfig, DECK_DIR, STATE_DIR, readJson } = require('./store');
 const { getProvider, listProviders, matchProvider } = require('./providers');
 
 let protocol = null;
@@ -69,6 +69,13 @@ function sender() {
     while ((i = buf.indexOf('\n')) !== -1) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
+      if (line.startsWith('done ')) {
+        const [, id, result] = line.split(' ');
+        const cb = doneCallbacks.get(id);
+        doneCallbacks.delete(id);
+        if (cb) cb(result === 'ok');
+        continue;
+      }
       if (line.startsWith('fg ')) {
         try { fgInfo = JSON.parse(line.slice(3)); } catch {}
         checkActiveTarget();
@@ -78,8 +85,23 @@ function sender() {
     }
   });
   helper.stderr.on('data', d => log(`helper err: ${String(d).trim()}`));
-  helper.on('exit', c => log(`helper exit ${c}`));
+  helper.on('exit', c => {
+    log(`helper exit ${c}`);
+    for (const cb of doneCallbacks.values()) cb(false);
+    doneCallbacks.clear();
+  });
   return helper;
+}
+// Commands that carry an id get a "done <id> ok|err" line from the macOS helper once they ran.
+const doneCallbacks = new Map();
+let doneSeq = 0;
+function onDone(cb, timeoutMs = 60000) {
+  const id = `d${++doneSeq}`;
+  let fired = false;
+  const once = ok => { if (!fired) { fired = true; doneCallbacks.delete(id); cb(ok); } };
+  doneCallbacks.set(id, once);
+  setTimeout(() => once(false), timeoutMs);
+  return id;
 }
 function sendLocal(cmd) {
   try { sender().stdin.write(JSON.stringify(cmd) + '\n'); } catch (e) { log(`send failed: ${e.message}`); }
@@ -140,6 +162,40 @@ let mode = 'auto';
 let lastProvider = 'claude';
 
 const providerIds = () => listProviders().map(p => p.id);
+
+// Holding Page cycles through the apps. config.json "pageCycle": "all" (the default) offers every
+// supported app; "running" offers only the ones that are open. macOS: the app watcher reports
+// launches and quits as they happen. Windows: checked once a minute, only while "running" is set.
+const APP_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const APP_IDS = { claude: 'com.anthropic.claudefordesktop', codex: 'com.openai.codex' }; // macOS
+let runningApps = null; // Set of app ids, or null while unknown (then every app is offered)
+function setRunningApps({ names = [], bundles = [] }) {
+  runningApps = new Set(Object.keys(APP_NAMES).filter(id => bundles.includes(APP_IDS[id]) || names.includes(APP_NAMES[id])));
+}
+// Windows: the same tests as sendkeys.ps1. Claude Desktop runs from its AnthropicClaude folder;
+// Codex runs as ChatGPT.exe from its OpenAI.Codex package (or as Codex.exe).
+const WIN_RUNNING_PS = "Get-Process -Name claude,antigravity,ChatGPT,Codex -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName + '|' + $_.Path }";
+function refreshRunningAppsWindows() {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_RUNNING_PS], { windowsHide: true, maxBuffer: 8 << 20 }, (err, out) => {
+    if (err) { runningApps = null; return; }
+    const found = new Set();
+    for (const line of String(out).split(/\r?\n/)) {
+      const [name = '', exe = ''] = line.trim().split('|');
+      const n = name.toLowerCase();
+      // claude.exe also names the Claude Code CLI; only the desktop app's install counts.
+      if (n === 'claude' && /AnthropicClaude/i.test(exe)) found.add('claude');
+      else if (n === 'antigravity') found.add('antigravity');
+      else if (n === 'codex' || /OpenAI\.Codex/i.test(exe)) found.add('codex');
+    }
+    runningApps = found;
+  });
+}
+const cycleRunningOnly = () => String(loadConfig().pageCycle || 'all').toLowerCase() === 'running';
+const cycleProviderIds = () => providerIds().filter(id => !cycleRunningOnly() || !runningApps || !(id in APP_NAMES) || runningApps.has(id));
+if (process.platform !== 'darwin') {
+  if (cycleRunningOnly()) refreshRunningAppsWindows();
+  setInterval(() => { if (cycleRunningOnly()) refreshRunningAppsWindows(); }, 60 * 1000);
+}
 const isProviderMode = m => providerIds().includes(m);
 
 function remoteFor(title) {
@@ -193,12 +249,19 @@ let effortTimer = null;
 let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
 const listeningByProvider = {}; // dictation state per app
+const opening = new Set();        // apps Voice is opening, until dictation has started
+const sendingUntil = {};          // per app and host: until the Enter that sends a dictated message is due
+const sendsPending = {};          // per app and host (macOS helper): Enters not yet reported
+let effortDeferred = null;        // the target a knob pick is waiting on, until dictation finishes
+const dictating = (pid, host = activeHost()) => !!listeningByProvider[pid]
+  || (sendsPending[`${pid}@${host}`] || 0) > 0 || Date.now() < (sendingUntil[`${pid}@${host}`] || 0);
 
 const isListening = () => !!listeningByProvider[activeProviderId()];
 const sessionModel = () => (active().focused && active().focused.model) || '';
 
 function shownModel() {
   const prov = activeProvider();
+  if (picksHeld(prov)) return (picks[prov.id] || {}).model || sessionModel();
   const cur = sessionModel();
   // Our own pick wins briefly so the key reacts the instant you press it.
   if (modelPick) {
@@ -214,6 +277,7 @@ function shownModel() {
 
 function currentEffort() {
   const prov = activeProvider();
+  if (picksHeld(prov) && (picks[prov.id] || {}).effort) return picks[prov.id].effort;
   return (active().focused && active().focused.effort) || prov.defaultEffort || 'high';
 }
 
@@ -249,8 +313,8 @@ function faceFor(k) {
     case 'plan': return R.commandFace('plan', 'Plan');
     case 'voice': return R.commandFace('voice', 'Voice');
     case 'stop': return R.commandFace('stop', 'Stop');
-    case 'model': return R.modelFace(shownModel(), !!modelPick, prov);
-    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick, prov.effortsFor(sessionModel()), prov.accent);
+    case 'model': return R.modelFace(shownModel(), picksHeld(prov) ? heldLabel(prov) : !!modelPick, prov);
+    case 'effort': return R.effortFace(effortPick || currentEffort(), !!effortPick, tick, prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel()), prov.accent);
     case 'next': {
       const list = st.needsMe();
       const err = list.some(s => s.state === 'error');
@@ -282,12 +346,14 @@ function stripFaceFor(action) {
   if (action === 'effort') {
     return R.stripFace('effort', {
       level: effortPick || currentEffort(),
-      pending: !!effortPick,
-      efforts: prov.effortsFor(sessionModel()),
+      pending: !!effortPick || picksHeld(prov),
+      efforts: prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel()),
       providerAccent: prov.accent,
     });
   }
-  if (action === 'voice') return R.stripFace('voice', { listening: isListening(), tick, providerAccent: prov.accent });
+  if (action === 'voice') {
+    return R.stripFace('voice', { listening: isListening(), opening: opening.has(prov.id), tick, providerAccent: prov.accent });
+  }
   return R.stripFace(action, { providerAccent: prov.accent });
 }
 
@@ -338,6 +404,7 @@ async function refreshAndDraw() {
   try {
     syncRemotes();
     await active().refresh();
+    rememberLastUsed();
   } catch (e) { log(`refresh: ${e.stack || e}`); }
   refreshing = false;
   draw();
@@ -347,6 +414,77 @@ const showOk = i => { flash.set(i, { kind: 'ok', until: Date.now() + 350 }); dra
 const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }); draw(); };
 
 // ---------- actions ----------
+// While the deck is opening an app and typing its setup, other keys that type into it wait: one
+// pressed now would land between the setup commands.
+function busyOpening(pid, i, host = activeHost()) {
+  if (host !== 'local' || !launching.has(pid)) return false;
+  log(`${pid} is still opening; key ignored`);
+  showAlert(i);
+  return true;
+}
+// New or Voice on a closed app: one ordered batch, built now so a later target change cannot
+// redirect it. Open the app and wait until it is ready, open a new session, apply the stored
+// model and effort where the app takes them as plain commands, then (Voice) start dictation last.
+function startWithPicks(prov, st, voice) {
+  const pid = prov.id;
+  const host = 'local';
+  if (launching.has(pid)) { log(`${voice ? 'voice' : 'new'}: ${pid} is still opening`); return; }
+  // A knob turn not yet applied counts as the pick.
+  if (effortPick) {
+    clearTimeout(effortTimer);
+    if (picksHeld(prov)) setPick(pid, 'effort', effortPick);
+    effortPick = null;
+  }
+  const open = prov.actions.newSession
+    ? prov.actions.newSession(st.projectFolder(), st.projectName())
+    : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
+  launching.add(pid);
+  if (voice) opening.add(pid);
+  staleFocus[pid] = st.focused ? st.focused.id : null;
+  const finish = (ok, why) => {
+    launching.delete(pid);
+    opening.delete(pid);
+    if (voice) listeningByProvider[pid] = ok;
+    if (!ok) delete staleFocus[pid];
+    log(`${voice ? 'voice' : 'new'} on closed ${pid}: ${ok ? 'ready' : `failed (${why})`}`);
+    draw();
+  };
+  // Typing into the new session: each command focuses the app again on its own, so keys that
+  // follow a wait cannot land in another app. The picks are read only now, so one made while the
+  // app was opening is the one applied.
+  const type = () => {
+    const p = picks[pid] || {};
+    const cmds = [];
+    const pause = ms => cmds.push({ op: 'seq', steps: [{ wait: ms }] });
+    pause(1500);
+    if (prov.picksOnNewSession) {
+      if (p.model) { cmds.push(...prov.actions.applyModel(p.model)); pause(700); }
+      if (p.effort) { cmds.push(...prov.actions.applyEffort(p.effort)); pause(700); }
+      log(`applying to the new ${pid} session: model ${p.model || '-'}, effort ${p.effort || '-'}`);
+    }
+    if (voice) cmds.push(...prov.actions.voiceToggle());
+    // One command at a time; the first one that fails stops the rest.
+    const next = n => {
+      if (n >= cmds.length) return finish(true);
+      const id = onDone(ok => (ok ? next(n + 1) : finish(false, 'a setup command failed')), 30000);
+      runAction([{ ...cmds[n], id }], pid, host);
+    };
+    next(0);
+  };
+  // Stage 1: launch the app and wait for its first window. Stage 2: open the new session.
+  // Each stage goes on only if the one before reported success.
+  const opened = () => {
+    const cmds = open.map(c => ({ ...c }));
+    const last = cmds.length - 1;
+    cmds[last] = { ...cmds[last], id: onDone(ok => (ok ? type() : finish(false, 'could not open the new session')), 30000) };
+    runAction(cmds, pid, host);
+  };
+  // The launch can take up to about 45 s (process, first window, settle), so allow more than that.
+  const launched = onDone(ok => (ok ? opened() : finish(false, 'the app did not open')), 90000);
+  runAction([{ op: 'focus', launch: true, id: launched }], pid, host);
+  log(`${voice ? 'voice' : 'new'}: opening ${pid} for a new session`);
+}
+
 function jump(s, i) {
   const prov = activeProvider();
   const cmds = prov.actions.jump
@@ -360,8 +498,22 @@ function jump(s, i) {
 function applyEffort(i) {
   clearTimeout(effortTimer);
   const prov = activeProvider();
+  if (dictating(prov.id) && !picksHeld(prov) && effortPick) {
+    // Typing /effort now would land in the message being dictated: wait until it has been sent.
+    effortDeferred = targetKey();
+    effortTimer = setTimeout(() => { if (effortPick) applyEffort(); }, 1000);
+    return;
+  }
+  effortDeferred = null;
   const level = effortPick || currentEffort();
   effortPick = null;
+  if (picksHeld(prov)) {
+    setPick(prov.id, 'effort', level);
+    log(`effort -> ${level} for the next ${prov.id} session (app closed)`);
+    if (i !== undefined) showOk(i);
+    draw();
+    return;
+  }
   runAction(prov.actions.applyEffort(level));
   log(`effort -> ${level} on ${targetKey()}`);
   if (i !== undefined) showOk(i);
@@ -370,6 +522,19 @@ function applyEffort(i) {
 
 function applyModel(next, i) {
   const prov = activeProvider();
+  if (dictating(prov.id) && !picksHeld(prov)) {
+    // Typing /model now would land in the message being dictated.
+    log(`model: not changed while dictating on ${targetKey()}`);
+    showAlert(i);
+    return;
+  }
+  if (picksHeld(prov)) {
+    setPick(prov.id, 'model', next);
+    log(`model -> ${next} for the next ${prov.id} session (app closed)`);
+    showOk(i);
+    draw();
+    return;
+  }
   modelPick = next;
   modelPickAt = Date.now();
   runAction(prov.actions.applyModel(next));
@@ -378,8 +543,53 @@ function applyModel(next, i) {
   setTimeout(refreshAndDraw, 2000);
 }
 
+
+// ---------- model and effort for a closed app (macOS) ----------
+// While an app is closed (or still launching), the Model key and the knob store the pick here
+// instead of sending keys; the same file keeps the last model and effort seen in that app, so a
+// closed app shows your last choice. New and Voice on a closed app open it, start a new session
+// and apply these before anything else is typed.
+const PICKS_FILE = path.join(STATE_DIR, 'deck-picks.json');
+let picks = readJson(PICKS_FILE) || {};
+const launching = new Set();
+function setPick(pid, field, value) {
+  if (!value || (picks[pid] || {})[field] === value) return;
+  picks = { ...picks, [pid]: { ...picks[pid], [field]: value } };
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(PICKS_FILE, JSON.stringify(picks, null, 2));
+  } catch (e) { log(`picks: ${e.message}`); }
+}
+function appClosed(pid = activeProviderId(), host = activeHost()) {
+  return host === 'local' && process.platform === 'darwin' && !!runningApps && pid in APP_NAMES
+    && (!runningApps.has(pid) || launching.has(pid));
+}
+// Closed and able to keep a pick: apps whose model is set from a picker (Antigravity) are left out.
+function picksHeld(prov = activeProvider()) {
+  return !prov.modelPickerOnly && appClosed(prov.id);
+}
+// What the Model key says under a held pick: applied to the next session, or only kept (the app's
+// own model and effort keys cannot be replayed into a new session yet).
+const heldLabel = (prov = activeProvider()) => (prov.picksOnNewSession ? 'next' : 'saved');
+// The session that was open when the deck opened an app on a new session: until another one is
+// focused, its model and effort are not the new session's, so they must not replace the picks.
+const staleFocus = {};
+// Remember what the open session uses, so it is the starting point next time the app is closed.
+function rememberLastUsed() {
+  const pid = activeProviderId();
+  if (activeHost() !== 'local' || appClosed(pid)) return;
+  const f = active().focused;
+  if (!f) return;
+  if (pid in staleFocus) {
+    if (f.id === staleFocus[pid]) return;
+    delete staleFocus[pid];
+  }
+  if (f.model) setPick(pid, 'model', f.model);
+  if (f.effort) setPick(pid, 'effort', f.effort);
+}
+
 function cycleMode() {
-  const order = ['auto', ...providerIds(), ...Object.keys(remotes)];
+  const order = ['auto', ...cycleProviderIds(), ...Object.keys(remotes)];
   mode = order[(order.indexOf(mode) + 1) % order.length];
   if (isProviderMode(mode)) lastProvider = mode;
   log(`source mode -> ${mode} (target ${targetKey()})`);
@@ -395,25 +605,38 @@ function onPress(k, heldMs) {
   const i = k.index;
   switch (k.action) {
     case 'slot': {
+      if (launching.has(pid)) { log(`slot: ${pid} is still opening`); showAlert(i); break; }
       const s = st.slot(k.slot + page * KM.slotsPerPage);
       if (long && s) { st.hide(s.key); log(`hide ${s.key}`); showOk(i); break; }
       jump(s, i);
       break;
     }
     case 'new': {
+      if (appClosed(pid, host)) { startWithPicks(prov, st, false); showOk(i); break; }
       const cmds = prov.actions.newSession
         ? prov.actions.newSession(st.projectFolder(), st.projectName())
         : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
-      runAction(cmds);
+      // Starting something may launch the app if it is closed.
+      runAction(cmds.map(c => ({ ...c, launch: true })));
       showOk(i);
       break;
     }
-    case 'approve': runAction(prov.actions.approve()); showOk(i); break;
-    case 'reject': runAction(prov.actions.reject(long)); showOk(i); break;
-    case 'stop': runAction(prov.actions.stop()); showOk(i); break;
+    case 'approve': if (busyOpening(pid, i, host)) break; runAction(prov.actions.approve()); showOk(i); break;
+    case 'reject': if (busyOpening(pid, i, host)) break; runAction(prov.actions.reject(long)); showOk(i); break;
+    case 'stop': if (busyOpening(pid, i, host)) break; runAction(prov.actions.stop()); showOk(i); break;
     // Press once to start talking. Press again to send, or hold to send with extra time
     // for a long prompt's text to finish landing.
     case 'voice': {
+      if (opening.has(pid)) { log(`voice: ${pid} is still opening`); showOk(i); break; }
+      if (appClosed(pid, host)) {
+        // Closed (it may have quit mid-dictation): one press opens it on a new session with the
+        // stored model and effort, and starts dictation once it is ready.
+        listeningByProvider[pid] = false;
+        startWithPicks(prov, st, true);
+        showOk(i);
+        draw();
+        break;
+      }
       if (!listeningByProvider[pid]) {
         runAction(prov.actions.voiceToggle(), pid, host);
         listeningByProvider[pid] = true;
@@ -425,15 +648,38 @@ function onPress(k, heldMs) {
         const wait = long
           ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
           : Number(cfg.voiceSendMs ?? 1000);
-        setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
+        const sendKey = `${pid}@${host}`;
+        if (host === 'local' && process.platform === 'darwin') {
+          // Held until the helper reports the Enter, so a deferred /effort cannot join an unsent draft.
+          // Each send counts on its own; the wait allows for a slow launch queued ahead of it.
+          sendsPending[sendKey] = (sendsPending[sendKey] || 0) + 1;
+          setTimeout(() => {
+            const cmds = prov.actions.voiceSend();
+            const last = cmds.length - 1;
+            cmds[last] = { ...cmds[last], id: onDone(ok => {
+              sendsPending[sendKey] = Math.max(0, (sendsPending[sendKey] || 0) - 1);
+              if (!ok && effortDeferred === `${pid}:${host}`) {
+                effortPick = null;
+                effortDeferred = null;
+                clearTimeout(effortTimer);
+                log(`voice send failed on ${pid}; effort change dropped`);
+                draw();
+              }
+            }, 120000) };
+            runAction(cmds, pid, host);
+          }, wait);
+        } else {
+          sendingUntil[sendKey] = Date.now() + wait + 500;
+          setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
+        }
         log(`voice sent (${pid}), Enter in ${wait}ms${long ? ' (held)' : ''}`);
       }
       showOk(i);
       draw();
       break;
     }
-    case 'ship': runAction(prov.actions.ship()); showOk(i); break;
-    case 'plan': runAction(prov.actions.plan(long)); showOk(i); break;
+    case 'ship': if (busyOpening(pid, i, host)) break; runAction(prov.actions.ship()); showOk(i); break;
+    case 'plan': if (busyOpening(pid, i, host)) break; runAction(prov.actions.plan(long)); showOk(i); break;
     case 'model': {
       if (prov.modelPickerOnly && prov.actions.openModelSelector) {
         runAction(prov.actions.openModelSelector());
@@ -452,6 +698,7 @@ function onPress(k, heldMs) {
       break;
     }
     case 'next': {
+      if (launching.has(pid)) { log(`next: ${pid} is still opening`); showAlert(i); break; }
       const list = st.needsMe();
       if (list.length) jump(list[0], i); else showOk(i);
       break;
@@ -484,12 +731,13 @@ function onPress(k, heldMs) {
 function onKnob(delta) {
   const prov = activeProvider();
   if (prov.modelPickerOnly) return;
-  const efforts = prov.effortsFor(sessionModel());
+  const efforts = prov.effortsFor(picksHeld(prov) ? shownModel() : sessionModel());
   const curLevel = effortPick || currentEffort();
   const cur = efforts.indexOf(curLevel);
   const fallback = Math.min(2, efforts.length - 1);
   const next = Math.max(0, Math.min(efforts.length - 1, (cur === -1 ? fallback : cur) + Math.sign(delta)));
   effortPick = efforts[next] === currentEffort() ? null : efforts[next];
+  if (!effortPick) effortDeferred = null;
   effortPickAt = Date.now();
   clearTimeout(effortTimer);
   const ms = Number(loadConfig().effortApplyMs ?? 2000);
@@ -508,6 +756,7 @@ function checkActiveTarget() {
     lastTarget = now;
     page = 0;
     effortPick = null;
+    effortDeferred = null;
     clearTimeout(effortTimer);
     modelPick = null;
     repaintAll();
@@ -562,7 +811,7 @@ async function connect() {
     await d.open();          // sends MOD software mode, then wakes and clears the pad
     deck = d;
     R.setKeySize(d.keyPx);   // brightness and the first clear happen inside open()
-    sendLocal({ op: 'fg' });
+    if (process.platform !== 'darwin') sendLocal({ op: 'fg' });
     repaintAll();
     refreshAndDraw();
     log(`deck ready: ${d.keyCount} keys at ${d.keyPx}px, slots ${protocol.slotScheme}${protocol.learned ? ', learned input map' : ''}`);
@@ -574,20 +823,55 @@ async function connect() {
 
 // ---------- loops ----------
 // Front app switches the deck between Claude and Codex; Remote Desktop switches to that PC.
-setInterval(() => {
-  sendLocal({ op: 'fg' });
-}, 700);
+// macOS: a watcher reports each front-app change as it happens. Windows: poll the helper.
+let fgWatcher = null;
+function watchFrontmost() {
+  fgWatcher = spawn('osascript', ['-l', 'JavaScript', path.join(__dirname, 'frontmost-mac.jxa')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let buf = '';
+  fgWatcher.stdout.on('data', d => {
+    buf += String(d);
+    let i;
+    while ((i = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (line.startsWith('apps ')) {
+        try { setRunningApps(JSON.parse(line.slice(5))); } catch {}
+        continue;
+      }
+      if (!line.startsWith('fg ')) continue;
+      try { fgInfo = JSON.parse(line.slice(3)); } catch { continue; }
+      checkActiveTarget();
+    }
+  });
+  fgWatcher.stderr.on('data', d => log(`front-app watcher: ${String(d).trim()}`));
+  fgWatcher.on('exit', c => {
+    fgWatcher = null;
+    if (shuttingDown) return;
+    log(`front-app watcher exit ${c}; restarting`);
+    setTimeout(watchFrontmost, 2000);
+  });
+}
+let shuttingDown = false;
+if (process.platform === 'darwin') {
+  watchFrontmost();
+} else {
+  setInterval(() => {
+    sendLocal({ op: 'fg' });
+  }, 700);
+}
 
 // Animation (working dots, blinking knob pick) and data refresh.
 setInterval(() => {
   tick++;
-  if (effortPick && Date.now() - effortPickAt > 15000) effortPick = null;
+  if (effortPick && !effortDeferred && Date.now() - effortPickAt > 15000) effortPick = null;
   draw();
 }, 600);
 setInterval(refreshAndDraw, 1500);
 
 async function shutdown() {
   log('shutting down');
+  shuttingDown = true;
+  try { if (fgWatcher) fgWatcher.kill(); } catch {}
   try {
     if (deck) {
       await deck.shutdown();  // back to the pad's idle logo, then sleep the panel

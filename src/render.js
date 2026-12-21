@@ -274,7 +274,7 @@ function modelFace(model, pending, provider = null) {
     }
   }
   inner += pending
-    ? `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="${COLORS.input}">SENDING…</text>`
+    ? `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="700" fill="${COLORS.input}">${pending === 'next' ? 'NEXT SESSION' : pending === 'saved' ? 'SAVED' : 'SENDING…'}</text>`
     : `<text x="72" y="140" text-anchor="middle" font-size="13" font-weight="600" fill="#5d6068">${pickerOnly ? 'TAP TO PICK' : 'TAP TO CHANGE'}</text>`;
   return frame(inner);
 }
@@ -308,8 +308,10 @@ function stripFace(action, data = {}) {
   // Voice goes red and says LISTENING while dictation is running, so the state is visible
   // rather than something you have to remember.
   const live = action === 'voice' && data.listening;
-  const tint = live ? '#ef4444' : ({ voice: '#38bdf8', stop: '#ef4444' }[action] || '#c7c9d1');
-  const label = live ? 'LISTENING' : ({ voice: 'VOICE', stop: 'STOP' }[action] || '');
+  // While Voice is opening a closed app, before dictation can start.
+  const opening = action === 'voice' && !live && data.opening;
+  const tint = live ? '#ef4444' : opening ? COLORS.input : ({ voice: '#38bdf8', stop: '#ef4444' }[action] || '#c7c9d1');
+  const label = live ? 'LISTENING' : opening ? 'OPENING' : ({ voice: 'VOICE', stop: 'STOP' }[action] || '');
   let inner = bar;
   if (live) inner += `<rect width="144" height="144" fill="${tint}" opacity="${data.tick % 2 ? 0.22 : 0.1}"/>`;
   inner += icon(action, 36, 18, 72, tint, 2.1);
