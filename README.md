@@ -212,6 +212,10 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
 - **`slotScheme`** — `identity` means slot 1 is top-left. If your images land on the wrong
   rows, use `flip-rows`.
 - **`windowHours`** — how far back a session counts as current.
+- **`dimUnavailable`**: draw keys that can do nothing right now under a black veil of this
+  opacity, from 0 to 1 (try `0.6`); 0 or unset turns it off. Approve and Reject dim when no
+  session is waiting on you, Stop when none is working, Needs you when nothing needs you, and
+  Project when there are no projects. Dimmed keys still respond to presses.
 - **`codexModels`** — optional array of Codex model slugs (e.g. `["gpt-5.3-codex", "gpt-5-mini"]`)
   to override the automatic list read from `~/.codex/models_cache.json`.
 
