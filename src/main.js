@@ -415,32 +415,49 @@ const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }
 function startWithPicks(prov, st, voice) {
   const pid = prov.id;
   const host = 'local';
-  const p = picks[pid] || {};
+  if (launching.has(pid)) { log(`${voice ? 'voice' : 'new'}: ${pid} is still opening`); return; }
+  // A knob turn not yet applied counts as the pick.
+  if (effortPick) {
+    clearTimeout(effortTimer);
+    setPick(pid, 'effort', effortPick);
+    effortPick = null;
+  }
   const open = prov.actions.newSession
     ? prov.actions.newSession(st.projectFolder(), st.projectName())
     : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
-  const steps = [{ wait: 1500 }];
-  const add = cmds => {
-    for (const c of cmds) {
-      if (c.op === 'type') steps.push({ type: c.text, enter: !!c.enter }, { wait: 700 });
-      else if (c.op === 'keys') steps.push({ keys: c.keys }, { wait: 300 });
-    }
-  };
-  if (prov.picksOnNewSession) {
-    if (p.model) add(prov.actions.applyModel(p.model));
-    if (p.effort) add(prov.actions.applyEffort(p.effort));
-  }
-  if (voice) add(prov.actions.voiceToggle());
   launching.add(pid);
   if (voice) opening.add(pid);
-  const id = onDone(ok => {
+  const finish = (ok, why) => {
     launching.delete(pid);
     opening.delete(pid);
     if (voice) listeningByProvider[pid] = ok;
-    log(`${voice ? 'voice' : 'new'} on closed ${pid}: ${ok ? 'ready' : 'failed'}${prov.picksOnNewSession ? ` (model ${p.model || '-'}, effort ${p.effort || '-'})` : ''}`);
+    log(`${voice ? 'voice' : 'new'} on closed ${pid}: ${ok ? 'ready' : `failed (${why})`}`);
     draw();
+  };
+  // First open the app and the new session; only once that worked, type into it. The picks are
+  // read then, so one made while the app was opening is the one applied.
+  const opened = onDone(ok => {
+    if (!ok) return finish(false, 'could not open the app or the new session');
+    const p = picks[pid] || {};
+    const steps = [{ wait: 1500 }];
+    const add = cmds => {
+      for (const c of cmds) {
+        if (c.op === 'type') steps.push({ type: c.text, enter: !!c.enter }, { wait: 700 });
+        else if (c.op === 'keys') steps.push({ keys: c.keys }, { wait: 300 });
+      }
+    };
+    if (prov.picksOnNewSession) {
+      if (p.model) add(prov.actions.applyModel(p.model));
+      if (p.effort) add(prov.actions.applyEffort(p.effort));
+      log(`applying to the new ${pid} session: model ${p.model || '-'}, effort ${p.effort || '-'}`);
+    }
+    if (voice) add(prov.actions.voiceToggle());
+    const typed = onDone(done => finish(done, 'keys were not sent'));
+    runAction([{ op: 'seq', steps, id: typed }], pid, host);
   });
-  runAction([{ op: 'focus', launch: true }, ...open, { op: 'seq', steps, id }], pid, host);
+  const cmds = [{ op: 'focus', launch: true }, ...open];
+  cmds[cmds.length - 1] = { ...cmds[cmds.length - 1], id: opened, mustLaunch: true };
+  runAction(cmds, pid, host);
   log(`${voice ? 'voice' : 'new'}: opening ${pid} for a new session`);
 }
 
@@ -501,7 +518,10 @@ const launching = new Set();
 function setPick(pid, field, value) {
   if (!value || (picks[pid] || {})[field] === value) return;
   picks = { ...picks, [pid]: { ...picks[pid], [field]: value } };
-  try { fs.writeFileSync(PICKS_FILE, JSON.stringify(picks, null, 2)); } catch (e) { log(`picks: ${e.message}`); }
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(PICKS_FILE, JSON.stringify(picks, null, 2));
+  } catch (e) { log(`picks: ${e.message}`); }
 }
 function appClosed(pid = activeProviderId(), host = activeHost()) {
   return host === 'local' && process.platform === 'darwin' && !!runningApps && pid in APP_NAMES

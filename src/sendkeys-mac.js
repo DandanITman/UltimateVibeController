@@ -152,10 +152,14 @@ async function handle(cmd) {
     return `err ${cmd.target || 'claude'} is not running`;
   }
   switch (cmd.op) {
-    case 'open':
-      await new Promise(r => execFile('open', [cmd.url], () => r()));
+    case 'open': {
+      // mustLaunch: part of a batch that only goes on if the app is really running now.
+      if (cmd.mustLaunch && !(await ensureRunning(cmd.target, false))) return `err ${cmd.target || 'claude'} is not running`;
+      const failed = await new Promise(r => execFile('open', [cmd.url], err => r(!!err)));
+      if (failed) return `err could not open ${cmd.url}`;
       await osascript(['delay 0.4', ...focusLines(cmd.target)]);
       return 'ok open';
+    }
     case 'focus':
       return `ok focus ${!(await osascript(focusLines(cmd.target))).startsWith('err')}`;
     case 'fg':
