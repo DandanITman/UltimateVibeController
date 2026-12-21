@@ -168,6 +168,9 @@ module.exports = {
   snapshot,
   diagnose,
   jumpUrl: s => (s && s.hostId ? `claude://code/continue?session=${encodeURIComponent(s.hostId)}` : null),
+  // /model and /effort are plain commands in a new session, so New and Voice on a closed app can
+  // apply the stored picks (see startWithPicks in main.js).
+  picksOnNewSession: true,
   newUrl: folder => (folder ? `claude://code/new?folder=${encodeURIComponent(folder)}` : 'claude://code/new'),
   actions: {
     jump: s => (s && s.hostId ? [{ op: 'open', url: `claude://code/continue?session=${encodeURIComponent(s.hostId)}` }] : null),

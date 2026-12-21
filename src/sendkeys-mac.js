@@ -34,8 +34,12 @@ async function ensureRunning(target, launch) {
   const ref = appRef(id);
   if ((await osascript([`return ${ref} is running`])) === 'true') return true;
   if (!launch || !(await isInstalled(id))) return false;
-  // Up to 15 s for the process to appear, then the settle time; the script gets its own timeout
-  // so a slow cold start is not cut short. Only a script that ran to the end counts as launched.
+  // Up to 15 s for the process to appear and 20 s more for its first window, then the settle
+  // time; the script gets its own timeout so a slow cold start is not cut short. Only a script
+  // that ran to the end counts as launched.
+  const proc = LAUNCH_BUNDLE_IDS[id]
+    ? `first process whose bundle identifier is "${LAUNCH_BUNDLE_IDS[id]}"`
+    : `first process whose name is "${APP_NAMES[id] || 'Claude'}"`;
   const out = await osascript([
     `tell ${ref} to activate`,
     'set t to 0',
@@ -44,9 +48,19 @@ async function ensureRunning(target, launch) {
     '  set t to t + 1',
     'end repeat',
     `if not (${ref} is running) then return "timeout"`,
+    'set t to 0',
+    'set n to 0',
+    'repeat until n > 0 or t > 80',
+    '  delay 0.25',
+    '  set t to t + 1',
+    `  try`,
+    `    tell application "System Events" to set n to count of windows of (${proc})`,
+    '  end try',
+    'end repeat',
+    'if n = 0 then return "timeout"',
     `delay ${LAUNCH_SETTLE_S}`,
     'return "ready"',
-  ], (15 + LAUNCH_SETTLE_S + 6) * 1000);
+  ], (15 + 20 + LAUNCH_SETTLE_S + 6) * 1000);
   return out === 'ready';
 }
 
@@ -182,8 +196,11 @@ if (require.main === module) {
     if (!line.trim()) return;
     chain = chain.then(async () => {
       let reply;
-      try { reply = await handle(JSON.parse(line)); } catch (e) { reply = `err ${e.message}`; }
+      let cmd = null;
+      try { cmd = JSON.parse(line); reply = await handle(cmd); } catch (e) { reply = `err ${e.message}`; }
       process.stdout.write(reply + '\n');
+      // A command with an id is confirmed on its own line, so the deck can wait for it.
+      if (cmd && cmd.id) process.stdout.write(`done ${cmd.id} ${String(reply).startsWith('err') ? 'err' : 'ok'}\n`);
     });
   });
 }
