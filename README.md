@@ -173,6 +173,9 @@ The Mac app does not answer to the Windows shortcuts. The deck sends these inste
 The argument is a SendKeys string: `^` Ctrl, `+` Shift, `%` Option, `#` Cmd, plus
 `{WAIT 450}` for a pause.
 
+If you changed one of these shortcuts in Claude's settings (dictation, for example), set
+`claudeShortcuts` in the config to match: see [Tuning](#tuning).
+
 ## Dictating prompts
 
 Press **Voice**, talk, press it again. That's it — the second press stops dictation and hits
@@ -214,6 +217,11 @@ Everything lives in `%LOCALAPPDATA%\ClaudeDeck\config.json` (on macOS,
 - **`windowHours`** — how far back a session counts as current.
 - **`codexModels`** — optional array of Codex model slugs (e.g. `["gpt-5.3-codex", "gpt-5-mini"]`)
   to override the automatic list read from `~/.codex/models_cache.json`.
+- **`claudeShortcuts`**: overrides for the keys the deck sends to Claude, for when you
+  changed a shortcut in Claude's settings. Keys are `approve`, `reject`, `clear` (Reject
+  held), `stop` and `dictate`; values are SendKeys strings, as for `tools/try-key.js`. For
+  example, if Claude's dictation shortcut is Option+Cmd+D:
+  `"claudeShortcuts": { "dictate": "%#d" }`. Read on every press, so no restart is needed.
 
 To rearrange the keys, edit the `GRID` array at the top of
 [`src/keymap.js`](src/keymap.js). That's the whole layout.
