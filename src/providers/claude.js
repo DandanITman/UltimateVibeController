@@ -14,6 +14,10 @@ const SHORTCUTS = IS_MAC
   ? { approve: '#{ENTER}{WAIT 450}#{ENTER}', reject: '#.', stop: '{ESC}', clear: '#a{BACKSPACE}', dictate: '#d' }
   : { approve: '^{ENTER}', reject: '{ESC}', stop: '{ESC}', clear: '^a{BACKSPACE}', dictate: '^d' };
 
+// Optional per-machine overrides in config.json, e.g. { "claudeShortcuts": { "dictate": "%#d" } },
+// for when the app's shortcuts were changed in its settings. Read on every press, so no restart is needed.
+const key = name => ((loadConfig().claudeShortcuts || {})[name]) || SHORTCUTS[name];
+
 const MODELS = ['opus', 'sonnet', 'haiku', 'fable'];
 const MODEL_TINT = { opus: '#a78bfa', sonnet: '#38bdf8', haiku: '#34d399', fable: '#fb923c' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -171,10 +175,10 @@ module.exports = {
   actions: {
     jump: s => (s && s.hostId ? [{ op: 'open', url: `claude://code/continue?session=${encodeURIComponent(s.hostId)}` }] : null),
     newSession: folder => [{ op: 'open', url: folder ? `claude://code/new?folder=${encodeURIComponent(folder)}` : 'claude://code/new' }],
-    approve: () => [{ op: 'keys', keys: SHORTCUTS.approve }],
-    reject: long => [{ op: 'keys', keys: long ? SHORTCUTS.clear : SHORTCUTS.reject }],
-    stop: () => [{ op: 'keys', keys: SHORTCUTS.stop }],
-    voiceToggle: () => [{ op: 'keys', keys: SHORTCUTS.dictate }],
+    approve: () => [{ op: 'keys', keys: key('approve') }],
+    reject: long => [{ op: 'keys', keys: long ? key('clear') : key('reject') }],
+    stop: () => [{ op: 'keys', keys: key('stop') }],
+    voiceToggle: () => [{ op: 'keys', keys: key('dictate') }],
     voiceSend: () => [{ op: 'keys', keys: '{ENTER}' }],
     ship: () => [{ op: 'type', text: 'push', enter: true }],
     plan: long => [{ op: 'type', text: long ? '/code-review' : '/plan', enter: true }],
