@@ -562,7 +562,7 @@ async function connect() {
     await d.open();          // sends MOD software mode, then wakes and clears the pad
     deck = d;
     R.setKeySize(d.keyPx);   // brightness and the first clear happen inside open()
-    sendLocal({ op: 'fg' });
+    if (process.platform !== 'darwin') sendLocal({ op: 'fg' });
     repaintAll();
     refreshAndDraw();
     log(`deck ready: ${d.keyCount} keys at ${d.keyPx}px, slots ${protocol.slotScheme}${protocol.learned ? ', learned input map' : ''}`);
@@ -574,9 +574,38 @@ async function connect() {
 
 // ---------- loops ----------
 // Front app switches the deck between Claude and Codex; Remote Desktop switches to that PC.
-setInterval(() => {
-  sendLocal({ op: 'fg' });
-}, 700);
+// macOS: a watcher reports each front-app change as it happens. Windows: poll the helper.
+let fgWatcher = null;
+function watchFrontmost() {
+  fgWatcher = spawn('osascript', ['-l', 'JavaScript', path.join(__dirname, 'frontmost-mac.jxa')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let buf = '';
+  fgWatcher.stdout.on('data', d => {
+    buf += String(d);
+    let i;
+    while ((i = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('fg ')) continue;
+      try { fgInfo = JSON.parse(line.slice(3)); } catch { continue; }
+      checkActiveTarget();
+    }
+  });
+  fgWatcher.stderr.on('data', d => log(`front-app watcher: ${String(d).trim()}`));
+  fgWatcher.on('exit', c => {
+    fgWatcher = null;
+    if (shuttingDown) return;
+    log(`front-app watcher exit ${c}; restarting`);
+    setTimeout(watchFrontmost, 2000);
+  });
+}
+let shuttingDown = false;
+if (process.platform === 'darwin') {
+  watchFrontmost();
+} else {
+  setInterval(() => {
+    sendLocal({ op: 'fg' });
+  }, 700);
+}
 
 // Animation (working dots, blinking knob pick) and data refresh.
 setInterval(() => {
@@ -588,6 +617,8 @@ setInterval(refreshAndDraw, 1500);
 
 async function shutdown() {
   log('shutting down');
+  shuttingDown = true;
+  try { if (fgWatcher) fgWatcher.kill(); } catch {}
   try {
     if (deck) {
       await deck.shutdown();  // back to the pad's idle logo, then sleep the panel
