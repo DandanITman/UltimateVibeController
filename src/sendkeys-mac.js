@@ -5,7 +5,10 @@ const { execFile } = require('node:child_process');
 const readline = require('node:readline');
 
 const APP_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
-const appFor = target => APP_NAMES[String(target || 'claude').toLowerCase()] || 'Claude';
+// Codex's desktop app now ships as ChatGPT.app under Codex's bundle id, an older Codex.app may
+// still be installed beside it, and the regular ChatGPT app has the same process name. So Codex is
+// found by bundle id, both to check whether it is in front and to bring it there.
+const BUNDLE_IDS = { codex: 'com.openai.codex' };
 
 // SendKeys named keys -> macOS virtual key codes.
 const KEY_CODES = {
@@ -58,35 +61,57 @@ function osascript(lines) {
 
 // Claude ignores Cmd+Enter / Cmd+. for ~400 ms after its window gains focus, so wait longer
 // when we had to bring it forward, and barely at all when it was already in front.
-const focusLines = app => [
-  'tell application "System Events" to set frontApp to name of first process whose frontmost is true',
-  `if frontApp is not "${app}" then`,
-  `  tell application "${app}" to activate`,
-  '  delay 0.5',
-  'end if',
-];
+const focusLines = target => {
+  const id = String(target || 'claude').toLowerCase();
+  const bundle = BUNDLE_IDS[id];
+  if (!bundle) {
+    const app = APP_NAMES[id] || 'Claude';
+    return [
+      'tell application "System Events" to set frontApp to name of first process whose frontmost is true',
+      `if frontApp is not "${app}" then`,
+      `  tell application "${app}" to activate`,
+      '  delay 0.5',
+      'end if',
+    ];
+  }
+  // The running copy is brought forward through System Events; if none runs, the app registered
+  // for the bundle id is launched, as activating by name did before.
+  return [
+    'tell application "System Events"',
+    '  set frontId to bundle identifier of first process whose frontmost is true',
+    `  set hits to (processes whose bundle identifier is "${bundle}")`,
+    'end tell',
+    `if frontId is not "${bundle}" then`,
+    '  if (count of hits) > 0 then',
+    '    tell application "System Events" to set frontmost of item 1 of hits to true',
+    '  else',
+    `    tell application id "${bundle}" to activate`,
+    '  end if',
+    '  delay 0.5',
+    'end if',
+  ];
+};
 const systemEvents = body => ['tell application "System Events"', ...body, 'end tell'];
 
 async function handle(cmd) {
-  const app = appFor(cmd.target);
   switch (cmd.op) {
     case 'open':
       await new Promise(r => execFile('open', [cmd.url], () => r()));
-      await osascript(['delay 0.4', ...focusLines(app)]);
+      await osascript(['delay 0.4', ...focusLines(cmd.target)]);
       return 'ok open';
     case 'focus':
-      return `ok focus ${!(await osascript(focusLines(app))).startsWith('err')}`;
+      return `ok focus ${!(await osascript(focusLines(cmd.target))).startsWith('err')}`;
     case 'fg':
       // Only used on Windows, to follow front apps and Remote Desktop windows.
       return 'fg {"proc":"","title":"","path":""}';
     case 'keys': {
-      const out = await osascript([...focusLines(app), ...systemEvents(sendKeysToScript(cmd.keys))]);
+      const out = await osascript([...focusLines(cmd.target), ...systemEvents(sendKeysToScript(cmd.keys))]);
       return out.startsWith('err') ? out : 'ok keys true';
     }
     case 'type': {
       const body = [`keystroke "${esc(cmd.text)}"`];
       if (cmd.enter) body.push('delay 0.12', `key code ${KEY_CODES.ENTER}`);
-      const out = await osascript([...focusLines(app), ...systemEvents(body)]);
+      const out = await osascript([...focusLines(cmd.target), ...systemEvents(body)]);
       return out.startsWith('err') ? out : 'ok type true';
     }
     case 'seq': {
@@ -99,7 +124,7 @@ async function handle(cmd) {
           if (step.enter) body.push('delay 0.12', `key code ${KEY_CODES.ENTER}`);
         }
       }
-      const out = await osascript([...focusLines(app), ...systemEvents(body)]);
+      const out = await osascript([...focusLines(cmd.target), ...systemEvents(body)]);
       return out.startsWith('err') ? out : 'ok seq true';
     }
     default:
