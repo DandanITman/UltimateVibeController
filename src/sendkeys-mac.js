@@ -10,6 +10,46 @@ const APP_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'
 // found by bundle id, both to check whether it is in front and to bring it there.
 const BUNDLE_IDS = { codex: 'com.openai.codex' };
 
+// Is the target app open, and if not, may this command open it? Commands that start something
+// (New, dictation) carry launch: true: they launch the app if it is installed, wait for its
+// process, then give it LAUNCH_SETTLE_S to finish loading before keys go in. Other key commands
+// do nothing when the app is closed, rather than open it only to lose the keystroke. Links
+// (op "open") skip this: opening the link launches the app, as before.
+const LAUNCH_BUNDLE_IDS = { claude: 'com.anthropic.claudefordesktop', codex: 'com.openai.codex' };
+const LAUNCH_SETTLE_S = 4;
+const appRef = id => (LAUNCH_BUNDLE_IDS[id] ? `application id "${LAUNCH_BUNDLE_IDS[id]}"` : `application "${APP_NAMES[id] || 'Claude'}"`);
+// Looks the app up without launching it or asking where it is.
+function isInstalled(id) {
+  const ws = '$.NSWorkspace.sharedWorkspace';
+  const look = LAUNCH_BUNDLE_IDS[id]
+    ? `const u = ${ws}.URLForApplicationWithBundleIdentifier(${JSON.stringify(LAUNCH_BUNDLE_IDS[id])}); const p = u.isNil() ? "" : u.path.js;`
+    : `const f = ${ws}.fullPathForApplication(${JSON.stringify(APP_NAMES[id] || 'Claude')}); const p = f.isNil() ? "" : f.js;`;
+  const script = `ObjC.import("AppKit"); ${look} p && $.NSFileManager.defaultManager.fileExistsAtPath(p) ? "yes" : "no"`;
+  return new Promise(resolve => {
+    execFile('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000 }, (err, out) => resolve(!err && String(out).trim() === 'yes'));
+  });
+}
+async function ensureRunning(target, launch) {
+  const id = String(target || 'claude').toLowerCase();
+  const ref = appRef(id);
+  if ((await osascript([`return ${ref} is running`])) === 'true') return true;
+  if (!launch || !(await isInstalled(id))) return false;
+  // Up to 15 s for the process to appear, then the settle time; the script gets its own timeout
+  // so a slow cold start is not cut short. Only a script that ran to the end counts as launched.
+  const out = await osascript([
+    `tell ${ref} to activate`,
+    'set t to 0',
+    `repeat until (${ref} is running) or t > 60`,
+    '  delay 0.25',
+    '  set t to t + 1',
+    'end repeat',
+    `if not (${ref} is running) then return "timeout"`,
+    `delay ${LAUNCH_SETTLE_S}`,
+    'return "ready"',
+  ], (15 + LAUNCH_SETTLE_S + 6) * 1000);
+  return out === 'ready';
+}
+
 // SendKeys named keys -> macOS virtual key codes.
 const KEY_CODES = {
   ENTER: 36, RETURN: 36, ESC: 53, ESCAPE: 53, BACKSPACE: 51, BS: 51, DEL: 117, DELETE: 117,
@@ -51,9 +91,9 @@ function sendKeysToScript(keys) {
   return lines;
 }
 
-function osascript(lines) {
+function osascript(lines, timeout = 5000) {
   return new Promise(resolve => {
-    execFile('osascript', lines.flatMap(l => ['-e', l]), { timeout: 5000 }, (err, stdout, stderr) => {
+    execFile('osascript', lines.flatMap(l => ['-e', l]), { timeout }, (err, stdout, stderr) => {
       resolve(err ? `err ${(stderr || err.message).trim()}` : stdout.trim());
     });
   });
@@ -94,6 +134,9 @@ const focusLines = target => {
 const systemEvents = body => ['tell application "System Events"', ...body, 'end tell'];
 
 async function handle(cmd) {
+  if (cmd.op !== 'fg' && cmd.op !== 'open' && !(await ensureRunning(cmd.target, !!cmd.launch))) {
+    return `err ${cmd.target || 'claude'} is not running`;
+  }
   switch (cmd.op) {
     case 'open':
       await new Promise(r => execFile('open', [cmd.url], () => r()));

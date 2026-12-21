@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const R = require('./render');
 const KM = require('./keymap');
@@ -140,6 +140,40 @@ let mode = 'auto';
 let lastProvider = 'claude';
 
 const providerIds = () => listProviders().map(p => p.id);
+
+// Holding Page cycles through the apps. config.json "pageCycle": "all" (the default) offers every
+// supported app; "running" offers only the ones that are open. macOS: the app watcher reports
+// launches and quits as they happen. Windows: checked once a minute, only while "running" is set.
+const APP_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const APP_IDS = { claude: 'com.anthropic.claudefordesktop', codex: 'com.openai.codex' }; // macOS
+let runningApps = null; // Set of app ids, or null while unknown (then every app is offered)
+function setRunningApps({ names = [], bundles = [] }) {
+  runningApps = new Set(Object.keys(APP_NAMES).filter(id => bundles.includes(APP_IDS[id]) || names.includes(APP_NAMES[id])));
+}
+// Windows: the same tests as sendkeys.ps1. Claude Desktop runs from its AnthropicClaude folder;
+// Codex runs as ChatGPT.exe from its OpenAI.Codex package (or as Codex.exe).
+const WIN_RUNNING_PS = "Get-Process -Name claude,antigravity,ChatGPT,Codex -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName + '|' + $_.Path }";
+function refreshRunningAppsWindows() {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_RUNNING_PS], { windowsHide: true, maxBuffer: 8 << 20 }, (err, out) => {
+    if (err) { runningApps = null; return; }
+    const found = new Set();
+    for (const line of String(out).split(/\r?\n/)) {
+      const [name = '', exe = ''] = line.trim().split('|');
+      const n = name.toLowerCase();
+      // claude.exe also names the Claude Code CLI; only the desktop app's install counts.
+      if (n === 'claude' && /AnthropicClaude/i.test(exe)) found.add('claude');
+      else if (n === 'antigravity') found.add('antigravity');
+      else if (n === 'codex' || /OpenAI\.Codex/i.test(exe)) found.add('codex');
+    }
+    runningApps = found;
+  });
+}
+const cycleRunningOnly = () => String(loadConfig().pageCycle || 'all').toLowerCase() === 'running';
+const cycleProviderIds = () => providerIds().filter(id => !cycleRunningOnly() || !runningApps || !(id in APP_NAMES) || runningApps.has(id));
+if (process.platform !== 'darwin') {
+  if (cycleRunningOnly()) refreshRunningAppsWindows();
+  setInterval(() => { if (cycleRunningOnly()) refreshRunningAppsWindows(); }, 60 * 1000);
+}
 const isProviderMode = m => providerIds().includes(m);
 
 function remoteFor(title) {
@@ -379,7 +413,7 @@ function applyModel(next, i) {
 }
 
 function cycleMode() {
-  const order = ['auto', ...providerIds(), ...Object.keys(remotes)];
+  const order = ['auto', ...cycleProviderIds(), ...Object.keys(remotes)];
   mode = order[(order.indexOf(mode) + 1) % order.length];
   if (isProviderMode(mode)) lastProvider = mode;
   log(`source mode -> ${mode} (target ${targetKey()})`);
@@ -404,7 +438,8 @@ function onPress(k, heldMs) {
       const cmds = prov.actions.newSession
         ? prov.actions.newSession(st.projectFolder(), st.projectName())
         : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
-      runAction(cmds);
+      // Starting something may launch the app if it is closed.
+      runAction(cmds.map(c => ({ ...c, launch: true })));
       showOk(i);
       break;
     }
@@ -414,6 +449,16 @@ function onPress(k, heldMs) {
     // Press once to start talking. Press again to send, or hold to send with extra time
     // for a long prompt's text to finish landing.
     case 'voice': {
+      if (host === 'local' && process.platform === 'darwin'
+        && runningApps && pid in APP_NAMES && !runningApps.has(pid)) {
+        // The app is closed (it may have quit mid-dictation): open it, and start dictation on the
+        // next press, once it is open, so nothing said while it loads is lost.
+        listeningByProvider[pid] = false;
+        runAction([{ op: 'focus', launch: true }], pid, host);
+        log(`voice: opening ${pid}; press Voice again once it is open`);
+        showOk(i);
+        break;
+      }
       if (!listeningByProvider[pid]) {
         runAction(prov.actions.voiceToggle(), pid, host);
         listeningByProvider[pid] = true;
@@ -585,6 +630,10 @@ function watchFrontmost() {
     while ((i = buf.indexOf('\n')) !== -1) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
+      if (line.startsWith('apps ')) {
+        try { setRunningApps(JSON.parse(line.slice(5))); } catch {}
+        continue;
+      }
       if (!line.startsWith('fg ')) continue;
       try { fgInfo = JSON.parse(line.slice(3)); } catch { continue; }
       checkActiveTarget();

@@ -1,29 +1,50 @@
-// macOS front-app watcher for the deck, in JavaScript for Automation (run with osascript -l JavaScript).
-// Prints one line, "fg {proc,title,path,bundle}", for the app in front now and then for every app that
-// comes to the front, the same line sendkeys.ps1 prints on Windows. Event driven: no polling.
-// Reading which app is frontmost needs no Accessibility or Automation permission.
+// macOS app watcher for the deck, in JavaScript for Automation (run with osascript -l JavaScript).
+// Event driven, no polling. Prints one line per event:
+//   fg {proc,title,path,bundle}  the app in front now, then every app that comes to the front
+//                                (the same "fg" line sendkeys.ps1 prints on Windows)
+//   apps {names,bundles}         the running apps now, then again whenever one launches or quits
+// Reading this needs no Accessibility or Automation permission.
 ObjC.import('AppKit');
 ObjC.import('Foundation');
 const out = $.NSFileHandle.fileHandleWithStandardOutput;
+const write = line => out.writeData($(`${line}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
 const str = v => (v && !v.isNil() ? ObjC.unwrap(v) || '' : '');
-function emit(app) {
+const ws = $.NSWorkspace.sharedWorkspace;
+
+function emitFront(app) {
   const ok = app && !app.isNil();
-  const info = {
+  write(`fg ${JSON.stringify({
     proc: ok ? str(app.localizedName) : '',
     title: '',
     path: ok && !app.bundleURL.isNil() ? str(app.bundleURL.path) : '',
     bundle: ok ? str(app.bundleIdentifier) : '',
-  };
-  out.writeData($(`fg ${JSON.stringify(info)}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
+  })}`);
 }
+function emitApps() {
+  const names = [];
+  const bundles = [];
+  const list = ws.runningApplications;
+  for (let i = 0; i < list.count; i++) {
+    const a = list.objectAtIndex(i);
+    if (a.activationPolicy !== $.NSApplicationActivationPolicyRegular) continue;
+    names.push(str(a.localizedName));
+    bundles.push(str(a.bundleIdentifier));
+  }
+  write(`apps ${JSON.stringify({ names, bundles })}`);
+}
+
 ObjC.registerSubclass({
-  name: 'DeckFrontmostObserver',
+  name: 'DeckAppObserver',
   methods: {
-    'appActivated:': { types: ['void', ['id']], implementation: function (n) { emit(n.userInfo.objectForKey($.NSWorkspaceApplicationKey)); } },
+    'appActivated:': { types: ['void', ['id']], implementation: function (n) { emitFront(n.userInfo.objectForKey($.NSWorkspaceApplicationKey)); } },
+    'appsChanged:': { types: ['void', ['id']], implementation: function () { emitApps(); } },
   },
 });
-const obs = $.DeckFrontmostObserver.alloc.init;
-const ws = $.NSWorkspace.sharedWorkspace;
-ws.notificationCenter.addObserverSelectorNameObject(obs, 'appActivated:', $.NSWorkspaceDidActivateApplicationNotification, $());
-emit(ws.frontmostApplication);
+const obs = $.DeckAppObserver.alloc.init;
+const nc = ws.notificationCenter;
+nc.addObserverSelectorNameObject(obs, 'appActivated:', $.NSWorkspaceDidActivateApplicationNotification, $());
+nc.addObserverSelectorNameObject(obs, 'appsChanged:', $.NSWorkspaceDidLaunchApplicationNotification, $());
+nc.addObserverSelectorNameObject(obs, 'appsChanged:', $.NSWorkspaceDidTerminateApplicationNotification, $());
+emitFront(ws.frontmostApplication);
+emitApps();
 $.NSRunLoop.currentRunLoop.run;
