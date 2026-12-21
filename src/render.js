@@ -74,6 +74,12 @@ function frame(inner, bg = '#0d0e10') {
     `<rect width="${U}" height="${U}" fill="${bg}"/>${inner}</svg>`;
 }
 
+// Light keycap: a rounded cap on the dark key, the same shape as a session slot's border.
+const CAP = `x="3" y="3" width="${U - 6}" height="${U - 6}" rx="16"`;
+function keycap(inner, fill) {
+  return frame(`<rect ${CAP} fill="${fill}"/>${inner}`);
+}
+
 function icon(name, x, y, size, color, strokeW = 1.9) {
   const k = size / 24;
   return `<g transform="translate(${x} ${y}) scale(${k})" fill="none" stroke="${color}" color="${color}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</g>`;
@@ -84,15 +90,15 @@ function commandFace(name, label, opts = {}) {
   const { accent = null, badge = null, dim = false } = opts;
   const bg = dim ? '#9a9ca3' : '#e9eaee';
   let inner = `<defs><radialGradient id="g" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="${bg}"/></radialGradient></defs>` +
-    `<rect width="${U}" height="${U}" fill="url(#g)"/>`;
-  if (accent) inner += `<rect x="4" y="4" width="${U - 8}" height="${U - 8}" rx="18" fill="none" stroke="${accent}" stroke-width="8"/>`;
+    `<rect ${CAP} fill="url(#g)"/>`;
+  if (accent) inner += `<rect ${CAP} fill="none" stroke="${accent}" stroke-width="6"/>`;
   inner += icon(name, 38, 26, 68, '#1c1d21', 1.7);
   if (label) inner += `<text x="72" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="#5d6068" letter-spacing="1.5">${esc(label.toUpperCase())}</text>`;
   if (badge !== null) {
     inner += `<circle cx="116" cy="28" r="20" fill="${accent || COLORS.input}"/>` +
       `<text x="116" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#111">${esc(badge)}</text>`;
   }
-  return frame(inner, bg);
+  return frame(inner);
 }
 
 function glyph(state, cx, cy, r, tick) {
@@ -212,7 +218,7 @@ function pageFace(page, pages, overflow, source) {
     inner += `<rect x="10" y="116" width="124" height="22" rx="11" fill="${color}"/>` +
       `<text x="72" y="132" text-anchor="middle" font-size="12" font-weight="700" fill="#fff" letter-spacing="1">${esc(tag)}${source.forced ? ' •' : ''}</text>`;
   }
-  return frame(inner, bg);
+  return keycap(inner, bg);
 }
 
 // Project filter key. name '' = all projects.
@@ -230,7 +236,7 @@ function projectFace(name, index, total, needsHere, needsElsewhere) {
     inner += `<rect x="12" y="122" width="120" height="17" rx="8.5" fill="${COLORS.input}" opacity="0.9"/>` +
       `<text x="72" y="135" text-anchor="middle" font-size="12" font-weight="700" fill="#111">+${needsElsewhere} ELSEWHERE</text>`;
   }
-  return frame(inner, all ? '#e9eaee' : '#eef7ea');
+  return keycap(inner, all ? '#e9eaee' : '#eef7ea');
 }
 
 // Model key. `pending` is a pick made on the deck that the session has not been told about yet.
