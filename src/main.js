@@ -250,9 +250,9 @@ let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
 const listeningByProvider = {}; // dictation state per app
 const opening = new Set();        // apps Voice is opening, until dictation has started
-const sendingUntil = {};          // per app: when the Enter that sends a dictated message is due
+const sendingUntil = {};          // per app and host: until the Enter that sends a dictated message is done
 let effortDeferred = false;       // a knob pick waiting for dictation to finish; it does not expire
-const dictating = pid => !!listeningByProvider[pid] || Date.now() < (sendingUntil[pid] || 0);
+const dictating = (pid, host = activeHost()) => !!listeningByProvider[pid] || Date.now() < (sendingUntil[`${pid}@${host}`] || 0);
 
 const isListening = () => !!listeningByProvider[activeProviderId()];
 const sessionModel = () => (active().focused && active().focused.model) || '';
@@ -412,6 +412,14 @@ const showOk = i => { flash.set(i, { kind: 'ok', until: Date.now() + 350 }); dra
 const showAlert = i => { flash.set(i, { kind: 'alert', until: Date.now() + 500 }); draw(); };
 
 // ---------- actions ----------
+// While the deck is opening an app and typing its setup, other keys that type into it wait: one
+// pressed now would land between the setup commands.
+function busyOpening(pid, i) {
+  if (!launching.has(pid)) return false;
+  log(`${pid} is still opening; key ignored`);
+  showAlert(i);
+  return true;
+}
 // New or Voice on a closed app: one ordered batch, built now so a later target change cannot
 // redirect it. Open the app and wait until it is ready, open a new session, apply the stored
 // model and effort where the app takes them as plain commands, then (Voice) start dictation last.
@@ -611,9 +619,9 @@ function onPress(k, heldMs) {
       showOk(i);
       break;
     }
-    case 'approve': runAction(prov.actions.approve()); showOk(i); break;
-    case 'reject': runAction(prov.actions.reject(long)); showOk(i); break;
-    case 'stop': runAction(prov.actions.stop()); showOk(i); break;
+    case 'approve': if (busyOpening(pid, i)) break; runAction(prov.actions.approve()); showOk(i); break;
+    case 'reject': if (busyOpening(pid, i)) break; runAction(prov.actions.reject(long)); showOk(i); break;
+    case 'stop': if (busyOpening(pid, i)) break; runAction(prov.actions.stop()); showOk(i); break;
     // Press once to start talking. Press again to send, or hold to send with extra time
     // for a long prompt's text to finish landing.
     case 'voice': {
@@ -638,16 +646,37 @@ function onPress(k, heldMs) {
         const wait = long
           ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
           : Number(cfg.voiceSendMs ?? 1000);
-        sendingUntil[pid] = Date.now() + wait + 500;
-        setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
+        const sendKey = `${pid}@${host}`;
+        if (host === 'local' && process.platform === 'darwin') {
+          // Held until the helper reports the Enter, so a deferred /effort cannot join an unsent draft.
+          sendingUntil[sendKey] = Infinity;
+          setTimeout(() => {
+            const cmds = prov.actions.voiceSend();
+            const last = cmds.length - 1;
+            cmds[last] = { ...cmds[last], id: onDone(ok => {
+              sendingUntil[sendKey] = 0;
+              if (!ok && effortDeferred) {
+                effortPick = null;
+                effortDeferred = false;
+                clearTimeout(effortTimer);
+                log(`voice send failed on ${pid}; effort change dropped`);
+                draw();
+              }
+            }, 15000) };
+            runAction(cmds, pid, host);
+          }, wait);
+        } else {
+          sendingUntil[sendKey] = Date.now() + wait + 500;
+          setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
+        }
         log(`voice sent (${pid}), Enter in ${wait}ms${long ? ' (held)' : ''}`);
       }
       showOk(i);
       draw();
       break;
     }
-    case 'ship': runAction(prov.actions.ship()); showOk(i); break;
-    case 'plan': runAction(prov.actions.plan(long)); showOk(i); break;
+    case 'ship': if (busyOpening(pid, i)) break; runAction(prov.actions.ship()); showOk(i); break;
+    case 'plan': if (busyOpening(pid, i)) break; runAction(prov.actions.plan(long)); showOk(i); break;
     case 'model': {
       if (prov.modelPickerOnly && prov.actions.openModelSelector) {
         runAction(prov.actions.openModelSelector());
@@ -705,6 +734,7 @@ function onKnob(delta) {
   const fallback = Math.min(2, efforts.length - 1);
   const next = Math.max(0, Math.min(efforts.length - 1, (cur === -1 ? fallback : cur) + Math.sign(delta)));
   effortPick = efforts[next] === currentEffort() ? null : efforts[next];
+  if (!effortPick) effortDeferred = false;
   effortPickAt = Date.now();
   clearTimeout(effortTimer);
   const ms = Number(loadConfig().effortApplyMs ?? 2000);
