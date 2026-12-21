@@ -250,6 +250,9 @@ let modelPick = null;   // what we just asked for, until the record catches up
 let modelPickAt = 0;
 const listeningByProvider = {}; // dictation state per app
 const opening = new Set();        // apps Voice is opening, until dictation has started
+const sendingUntil = {};          // per app: when the Enter that sends a dictated message is due
+let effortDeferred = false;       // a knob pick waiting for dictation to finish; it does not expire
+const dictating = pid => !!listeningByProvider[pid] || Date.now() < (sendingUntil[pid] || 0);
 
 const isListening = () => !!listeningByProvider[activeProviderId()];
 const sessionModel = () => (active().focused && active().focused.model) || '';
@@ -427,7 +430,7 @@ function startWithPicks(prov, st, voice) {
     : [{ op: 'open', url: prov.newUrl(st.projectFolder()) }];
   launching.add(pid);
   if (voice) opening.add(pid);
-  staleFocus[pid] = st.focused ? st.focused.key : null;
+  staleFocus[pid] = st.focused ? st.focused.id : null;
   const finish = (ok, why) => {
     launching.delete(pid);
     opening.delete(pid);
@@ -450,9 +453,13 @@ function startWithPicks(prov, st, voice) {
       log(`applying to the new ${pid} session: model ${p.model || '-'}, effort ${p.effort || '-'}`);
     }
     if (voice) cmds.push(...prov.actions.voiceToggle());
-    const last = cmds.length - 1;
-    cmds[last] = { ...cmds[last], id: onDone(ok => finish(ok, 'keys were not sent'), 60000) };
-    runAction(cmds, pid, host);
+    // One command at a time; the first one that fails stops the rest.
+    const next = n => {
+      if (n >= cmds.length) return finish(true);
+      const id = onDone(ok => (ok ? next(n + 1) : finish(false, 'a setup command failed')), 30000);
+      runAction([{ ...cmds[n], id }], pid, host);
+    };
+    next(0);
   };
   // Stage 1: launch the app and wait for its first window. Stage 2: open the new session.
   // Each stage goes on only if the one before reported success.
@@ -481,11 +488,13 @@ function jump(s, i) {
 function applyEffort(i) {
   clearTimeout(effortTimer);
   const prov = activeProvider();
-  if (isListening() && !picksHeld(prov) && effortPick) {
-    // Typing /effort now would land in the message being dictated: wait until it is sent.
+  if (dictating(prov.id) && !picksHeld(prov) && effortPick) {
+    // Typing /effort now would land in the message being dictated: wait until it has been sent.
+    effortDeferred = true;
     effortTimer = setTimeout(() => { if (effortPick) applyEffort(); }, 1000);
     return;
   }
+  effortDeferred = false;
   const level = effortPick || currentEffort();
   effortPick = null;
   if (picksHeld(prov)) {
@@ -503,7 +512,7 @@ function applyEffort(i) {
 
 function applyModel(next, i) {
   const prov = activeProvider();
-  if (isListening() && !picksHeld(prov)) {
+  if (dictating(prov.id) && !picksHeld(prov)) {
     // Typing /model now would land in the message being dictated.
     log(`model: not changed while dictating on ${targetKey()}`);
     showAlert(i);
@@ -562,7 +571,7 @@ function rememberLastUsed() {
   const f = active().focused;
   if (!f) return;
   if (pid in staleFocus) {
-    if (f.key === staleFocus[pid]) return;
+    if (f.id === staleFocus[pid]) return;
     delete staleFocus[pid];
   }
   if (f.model) setPick(pid, 'model', f.model);
@@ -629,6 +638,7 @@ function onPress(k, heldMs) {
         const wait = long
           ? Number(cfg.voiceHoldSendMs ?? (Number(cfg.voiceSendMs ?? 1000) + 1500))
           : Number(cfg.voiceSendMs ?? 1000);
+        sendingUntil[pid] = Date.now() + wait + 500;
         setTimeout(() => runAction(prov.actions.voiceSend(), pid, host), wait);
         log(`voice sent (${pid}), Enter in ${wait}ms${long ? ' (held)' : ''}`);
       }
@@ -713,6 +723,7 @@ function checkActiveTarget() {
     lastTarget = now;
     page = 0;
     effortPick = null;
+    effortDeferred = false;
     clearTimeout(effortTimer);
     modelPick = null;
     repaintAll();
@@ -819,7 +830,7 @@ if (process.platform === 'darwin') {
 // Animation (working dots, blinking knob pick) and data refresh.
 setInterval(() => {
   tick++;
-  if (effortPick && Date.now() - effortPickAt > 15000) effortPick = null;
+  if (effortPick && !effortDeferred && Date.now() - effortPickAt > 15000) effortPick = null;
   draw();
 }, 600);
 setInterval(refreshAndDraw, 1500);
